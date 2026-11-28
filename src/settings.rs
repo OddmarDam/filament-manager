@@ -1,0 +1,43 @@
+//! User settings in `~/.config/filament-manager/settings.json`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Settings {
+    /// Printer address (name or IP). `K2_HOST` overrides it.
+    #[serde(default)]
+    pub host: String,
+    /// Creality Print printer preset, e.g. "Creality K2 Pro 0.4 nozzle". Empty = the one selected in Creality Print.
+    #[serde(default)]
+    pub machine: String,
+    /// Also list the user's Creality cloud presets (unofficial API, uses Creality Print's login).
+    #[serde(default)]
+    pub compare_cloud: bool,
+}
+
+fn path() -> Option<std::path::PathBuf> {
+    let d = directories::ProjectDirs::from("", "", "filament-manager")?;
+    Some(d.config_dir().join("settings.json"))
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let mut s: Settings = path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        if let Ok(h) = std::env::var("K2_HOST") {
+            if !h.is_empty() {
+                s.host = h;
+            }
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        if let Some(p) = path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(p, serde_json::to_string_pretty(self).unwrap_or_default());
+        }
+    }
+}

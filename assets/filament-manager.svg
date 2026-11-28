@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3440"/>
+      <stop offset="1" stop-color="#1b2129"/>
+    </linearGradient>
+    <linearGradient id="fil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffab4a"/>
+      <stop offset="1" stop-color="#e4711b"/>
+    </linearGradient>
+    <linearGradient id="flange" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#d9dee5"/>
+      <stop offset="1" stop-color="#9aa4b1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- background -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+
+
+  <!-- filament wound on the hub -->
+  <rect x="70" y="72" width="116" height="112" rx="10" fill="url(#fil)"/>
+  <!-- winding lines -->
+  <g stroke="#b9560f" stroke-width="3" opacity="0.55">
+    <line x1="70" y1="92"  x2="186" y2="92"/>
+    <line x1="70" y1="110" x2="186" y2="110"/>
+    <line x1="70" y1="128" x2="186" y2="128"/>
+    <line x1="70" y1="146" x2="186" y2="146"/>
+    <line x1="70" y1="164" x2="186" y2="164"/>
+  </g>
+  <!-- highlight -->
+  <rect x="70" y="76" width="116" height="10" rx="5" fill="#ffd29b" opacity="0.6"/>
+
+  <!-- the two flanges, seen edge-on -->
+  <rect x="48" y="46" width="26" height="164" rx="11" fill="url(#flange)"/>
+  <rect x="182" y="46" width="26" height="164" rx="11" fill="url(#flange)"/>
+  <!-- hub hole marks -->
+  <rect x="56" y="116" width="10" height="24" rx="5" fill="#5d6773"/>
+  <rect x="190" y="116" width="10" height="24" rx="5" fill="#5d6773"/>
+  <!-- loose strand coming off the bottom of the winding, in front of the flange -->
+  <path d="M150 184 C 160 214, 196 222, 230 214" fill="none" stroke="#e4711b" stroke-width="9" stroke-linecap="round"/>
+</svg>

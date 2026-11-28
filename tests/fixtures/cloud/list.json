@@ -1,0 +1,98 @@
+{
+ "code": 0,
+ "msg": "ok",
+ "reqId": "74935a59-7fed-490f-9f85-56bdd238b927",
+ "result": {
+  "count": 11,
+  "list": [
+   {
+    "id": "6b0af8871cb4d034cf28d019",
+    "lastModifyTime": 1795881095,
+    "version": "1795881095",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6b0897eb1cb4d034cf6a806e",
+    "lastModifyTime": 1795880773,
+    "version": "1795880773",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6b0217311cb4d034cfd53aeb",
+    "lastModifyTime": 1795299121,
+    "version": "1795299121",
+    "type": "sync_data",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6a246aaa675aeed97552bb18",
+    "lastModifyTime": 1781466734,
+    "version": "1781466734",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6a23feab675aeed97532704b",
+    "lastModifyTime": 1781466610,
+    "version": "1781466610",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6a23ee8c675aeed975fc9f9e",
+    "lastModifyTime": 1780739724,
+    "version": "1780739724",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "69fe4565675aeed975992993",
+    "lastModifyTime": 1779013391,
+    "version": "1779013391",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "69d6bf95675aeed97531a48e",
+    "lastModifyTime": 1778035192,
+    "version": "1778035192",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "69b72616675aeed975f32915",
+    "lastModifyTime": 1792784884,
+    "version": "1792784884",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "69b48054675aeed975d271da",
+    "lastModifyTime": 1784027964,
+    "version": "1784027964",
+    "type": "materia",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   },
+   {
+    "id": "6985d5607dca1546a3d89951",
+    "lastModifyTime": 1795780244,
+    "version": "1795780244",
+    "type": "sync_data",
+    "printerIntName": "",
+    "nozzleDiameter": []
+   }
+  ]
+ }
+}

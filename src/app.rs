@@ -1,0 +1,1078 @@
+use crate::cloud::{self, CloudItem};
+use crate::cp_store::{self, CpStore, Origin};
+use crate::model::{self, Inputs, Row, Severity};
+use crate::printer::{self, PrinterSnapshot, Slot, SlotWrite};
+use crate::slot_edit::{self, Binding};
+use crate::wizard::Wizard;
+use crate::calibrate::Calibrate;
+use crate::ui_extra::{Spools, Tidy, TidyRequest};
+use crate::inventory::Inventory;
+use eframe::egui::{self, Color32, RichText, Sense, vec2};
+use std::sync::mpsc::{Receiver, channel};
+
+pub struct Loaded {
+    pub store: CpStore,
+    pub cloud: Option<Vec<CloudItem>>,
+    pub printer: Option<PrinterSnapshot>,
+    pub rows: Vec<Row>,
+}
+
+struct LoadResult {
+    store: anyhow::Result<CpStore>,
+    cloud: Option<anyhow::Result<Vec<CloudItem>>>,
+    printer: anyhow::Result<PrinterSnapshot>,
+}
+
+pub struct App {
+    host: String,
+    settings: crate::settings::Settings,
+    data: Option<Loaded>,
+    errors: Vec<String>,
+    rx: Option<Receiver<LoadResult>>,
+    selected: Option<usize>,
+    filter: String,
+    only_issues: bool,
+    editor: Option<Editor>,
+    write_rx: Option<Receiver<Result<(Slot, std::path::PathBuf), String>>>,
+    notice: Option<String>,
+    wizard: Option<Wizard>,
+    wizard_rx: Option<Receiver<Result<String, String>>>,
+    job_rx: Option<Receiver<Result<String, String>>>,
+    cal: Option<Calibrate>,
+    tidy: Option<Tidy>,
+    spools: Option<Spools>,
+    inventory: Inventory,
+    /// Spool id and location to record once the slot write succeeds.
+    pending_load: Option<(u32, String)>,
+}
+
+/// Background work started from the detail panel.
+pub enum Job {
+    Push(String),
+    Delete { name: String, printer: bool },
+    /// Opens the "Edit values" window (no background work).
+    Edit(String),
+    Save(crate::calibrate::Save),
+    Tidy(TidyRequest),
+}
+
+/// State of the slot editor window.
+struct Editor {
+    slot: Slot,
+    filter: String,
+    preset: Option<String>,
+    color: [u8; 3],
+    hex: String,
+    draft: Option<SlotWrite>,
+    binding: Option<Binding>,
+    error: Option<String>,
+}
+
+impl Editor {
+    fn new(slot: Slot) -> Self {
+        let color = parse_hex(&slot.color).unwrap_or([0, 0, 0]);
+        Editor {
+            hex: to_hex(color),
+            color,
+            slot,
+            filter: String::new(),
+            preset: None,
+            draft: None,
+            binding: None,
+            error: None,
+        }
+    }
+}
+
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+fn to_hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+impl App {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let mut app = App {
+            host: String::new(),
+            settings: crate::settings::Settings::load(),
+            data: None,
+            errors: vec![],
+            rx: None,
+            selected: None,
+            filter: String::new(),
+            only_issues: false,
+            editor: None,
+            write_rx: None,
+            notice: None,
+            wizard: None,
+            wizard_rx: None,
+            job_rx: None,
+            cal: None,
+            tidy: None,
+            spools: None,
+            inventory: Inventory::load().unwrap_or_default(),
+            pending_load: None,
+        };
+        app.host = app.settings.host.clone();
+        app.refresh();
+        app
+    }
+
+    fn refresh(&mut self) {
+        let (tx, rx) = channel();
+        let host = self.host.clone();
+        let use_cloud = self.settings.compare_cloud;
+        std::thread::spawn(move || {
+            let store = cp_store::find_root().and_then(|r| CpStore::load(&r));
+            let login = store.as_ref().ok().and_then(|s| s.login.clone()).filter(|_| use_cloud);
+            let cloud_h = login.map(|l| std::thread::spawn(move || cloud::list(&l)));
+            let printer = if host.trim().is_empty() {
+                Err(anyhow::anyhow!("no printer address set; enter it in the Printer field"))
+            } else {
+                printer::fetch(&host)
+            };
+            let cloud = cloud_h.map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("cloud thread panicked"))));
+            let _ = tx.send(LoadResult { store, cloud, printer });
+        });
+        self.rx = Some(rx);
+    }
+
+    fn receive(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.rx = None;
+        self.errors.clear();
+        let store = match res.store {
+            Ok(s) => s,
+            Err(e) => {
+                self.errors.push(format!("Creality Print config: {e:#}"));
+                return;
+            }
+        };
+        let cloud = match res.cloud {
+            Some(Ok(c)) => Some(c),
+            Some(Err(e)) => {
+                self.errors.push(format!("Cloud: {e:#}"));
+                None
+            }
+            None => {
+                if self.settings.compare_cloud {
+                    self.errors.push("Cloud: not logged in to Creality Print".into());
+                }
+                None
+            }
+        };
+        let printer = match res.printer {
+            Ok(p) => Some(p),
+            Err(e) => {
+                self.errors.push(format!("Printer {}: {e:#}", self.host));
+                None
+            }
+        };
+        if self.settings.machine.is_empty() {
+            self.settings.machine = store.selected_machine.clone().unwrap_or_else(|| "Creality K2 Pro 0.4 nozzle".into());
+        }
+        let nozzle = self.nozzle();
+        let rows = model::build(&Inputs { store: &store, cloud: cloud.as_deref(), printer: printer.as_ref(), nozzle: &nozzle });
+        self.selected = None;
+        self.data = Some(Loaded { store, cloud, printer, rows });
+    }
+}
+
+impl App {
+    /// The chosen printer preset, e.g. "Creality K2 Pro 0.4 nozzle".
+    fn machine(&self) -> String {
+        if self.settings.machine.is_empty() { "Creality K2 Pro 0.4 nozzle".into() } else { self.settings.machine.clone() }
+    }
+    fn nozzle(&self) -> String {
+        model::nozzle_of(&self.machine()).unwrap_or_else(|| "0.4".into())
+    }
+}
+
+fn hex_color(s: &str) -> Option<Color32> {
+    Color32::from_hex(s).ok()
+}
+
+fn swatch(ui: &mut egui::Ui, c: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    match c {
+        Some(c) => {
+            ui.painter().rect_filled(rect, 3.0, c);
+            ui.painter().rect_stroke(rect, 3.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        }
+        None => {
+            ui.painter().rect_stroke(rect, 3.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        }
+    }
+}
+
+fn sev_color(s: Severity) -> Color32 {
+    match s {
+        Severity::Stale => Color32::from_rgb(0xd9, 0x53, 0x4f),
+        Severity::Warn => Color32::from_rgb(0xe0, 0x9b, 0x2d),
+        Severity::Info => Color32::from_rgb(0x6c, 0x8e, 0xbf),
+    }
+}
+
+fn yes(ui: &mut egui::Ui, b: bool) {
+    ui.label(if b { "●" } else { "–" });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive();
+        let loading = self.rx.is_some();
+        if loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Filament Manager");
+                ui.separator();
+                ui.label("Printer");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.host).hint_text("name or IP").desired_width(140.0));
+                if r.lost_focus() && self.host != self.settings.host {
+                    self.settings.host = self.host.trim().to_string();
+                    self.settings.save();
+                    self.refresh();
+                }
+                let machines = self.data.as_ref().map(|d| d.store.machines.clone()).unwrap_or_default();
+                let mut m = self.machine();
+                egui::ComboBox::from_id_salt("machine").selected_text(&m).width(230.0).show_ui(ui, |ui| {
+                    for name in machines.iter().filter(|n| n.contains("K2")).chain(machines.iter().filter(|n| !n.contains("K2"))) {
+                        ui.selectable_value(&mut m, name.clone(), name);
+                    }
+                });
+                if m != self.machine() {
+                    self.settings.machine = m;
+                    self.settings.save();
+                    self.refresh();
+                }
+                if ui.checkbox(&mut self.settings.compare_cloud, "Cloud").on_hover_text("Also compare with your Creality cloud presets (unofficial API, uses Creality Print's login)").changed() {
+                    self.settings.save();
+                    self.refresh();
+                }
+                if ui.add_enabled(!loading, egui::Button::new("⟳ Refresh")).clicked() {
+                    self.refresh();
+                }
+                if loading {
+                    ui.spinner();
+                }
+                if ui.add_enabled(self.wizard.is_none(), egui::Button::new("＋ New filament")).on_hover_text("Create a Creality Print preset from SpoolmanDB").clicked() {
+                    self.notice = None;
+                    self.wizard = Some(Wizard::new());
+                }
+                if ui.add_enabled(self.spools.is_none(), egui::Button::new("Spools")).on_hover_text("Your spools: what's on hand and how much is left").clicked() {
+                    self.spools = Some(Spools::new());
+                }
+                if ui.add_enabled(self.tidy.is_none(), egui::Button::new("Tidy printer…")).on_hover_text("Delete old print files and logs on the printer").clicked() {
+                    self.notice = None;
+                    self.tidy = Some(Tidy::new(&self.host));
+                }
+                if let Some(d) = &self.data {
+                    ui.separator();
+                    let p = d.printer.as_ref();
+                    ui.label(format!(
+                        "{} local · {} cloud · printer {} ({} user)",
+                        d.store.user.len(),
+                        d.cloud.as_ref().map(|c| c.iter().filter(|i| i.is_filament()).count().to_string()).unwrap_or("?".into()),
+                        p.map(|p| p.materials.len().to_string()).unwrap_or("?".into()),
+                        p.map(|p| p.materials.iter().filter(|m| m.is_user()).count().to_string()).unwrap_or("?".into()),
+                    ));
+                }
+            });
+            for e in &self.errors {
+                ui.colored_label(sev_color(Severity::Stale), e);
+            }
+            if let Some(n) = &self.notice {
+                ui.colored_label(Color32::from_rgb(0x4c, 0xa8, 0x6a), n);
+            }
+        });
+
+        let mut open_editor: Option<Slot> = None;
+        let busy = self.write_rx.is_some() || self.editor.is_some();
+        egui::Panel::left("cfs").resizable(false).default_size(250.0).show(ui, |ui| {
+            ui.heading("CFS");
+            let Some(snap) = self.data.as_ref().and_then(|d| d.printer.as_ref()) else {
+                ui.label("printer not loaded");
+                return;
+            };
+            for s in &snap.slots {
+                ui.horizontal(|ui| {
+                    ui.monospace(s.label());
+                    swatch(ui, if s.loaded { hex_color(&s.color) } else { None });
+                    if s.loaded {
+                        ui.vertical(|ui| {
+                            ui.label(if s.name.is_empty() { "(unknown)" } else { &s.name });
+                            ui.small(format!("{} · {:.0}–{:.0} °C", s.material_type, s.min_temp, s.max_temp));
+                            let loc = crate::ui_extra::slot_location(s);
+                            if let Some(sp) = self.inventory.spools.iter().find(|x| !x.empty && x.location == loc) {
+                                ui.small(format!("spool #{} · {:.0} g left", sp.id, sp.remaining_g));
+                            }
+                        });
+                    } else {
+                        ui.weak("empty");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add_enabled(s.loaded && !busy, egui::Button::new("Edit").small());
+                        let b = if s.loaded {
+                            b
+                        } else {
+                            b.on_disabled_hover_text("No filament loaded. The CFS only accepts settings for a loaded slot.")
+                        };
+                        if b.clicked() {
+                            open_editor = Some(s.clone());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            ui.separator();
+            if let Some(h) = snap.humidity {
+                ui.label(format!("Humidity {h:.0} %"));
+            }
+            if let Some(a) = snap.auto_refill {
+                ui.label(format!("Auto-refill {}", if a { "on" } else { "off" }));
+            }
+            if let Some(st) = &snap.print_state {
+                ui.label(format!("Printer: {st}"));
+            }
+        });
+        if let Some(s) = open_editor {
+            let mut ed = Editor::new(s);
+            // Preselect the local preset whose short name matches what the slot says.
+            if let Some(d) = &self.data {
+                if let Some(p) = d.store.user.iter().find(|p| slot_edit::display_name(&p.name) == ed.slot.name || p.name == ed.slot.name) {
+                    ed.preset = Some(p.name.clone());
+                    recompute(&mut ed, d);
+                }
+            }
+            self.notice = None;
+            self.editor = Some(ed);
+        }
+        self.receive_write();
+        self.receive_job();
+        if self.job_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        self.editor_window(&ctx);
+        self.wizard_window(&ctx);
+        self.extra_windows(&ctx);
+
+        egui::Panel::right("detail").resizable(true).default_size(380.0).show(ui, |ui| {
+            let act = egui::ScrollArea::vertical().show(ui, |ui| self.detail(ui)).inner;
+            if let Some(a) = act {
+                self.run_job(a);
+            }
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Filter");
+                ui.text_edit_singleline(&mut self.filter);
+                ui.checkbox(&mut self.only_issues, "only problems");
+            });
+            ui.separator();
+            let Some(d) = &self.data else { return };
+            let f = self.filter.to_lowercase();
+            let visible: Vec<usize> = (0..d.rows.len())
+                .filter(|&i| {
+                    let r = &d.rows[i];
+                    (f.is_empty() || r.name.to_lowercase().contains(&f) || r.vendor.to_lowercase().contains(&f))
+                        && (!self.only_issues || !r.issues.is_empty())
+                })
+                .collect();
+
+            use egui_extras::{Column, TableBuilder};
+            // Selectable text would swallow clicks meant for the row (and show an I-beam cursor).
+            ui.style_mut().interaction.selectable_labels = false;
+            TableBuilder::new(ui)
+                .striped(true)
+                .sense(Sense::click())
+                .column(Column::remainder().at_least(220.0).clip(true))
+                .column(Column::auto().at_least(50.0))
+                .column(Column::auto())
+                .column(Column::auto())
+                .column(Column::auto())
+                .column(Column::auto())
+                .column(Column::auto().at_least(200.0))
+                .header(20.0, |mut h| {
+                    for t in ["Name", "Type", "Local", "Cloud", "Printer", "Slot", "Issues"] {
+                        h.col(|ui| {
+                            ui.strong(t);
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, visible.len(), |mut row| {
+                        let i = visible[row.index()];
+                        let r = &d.rows[i];
+                        row.set_selected(self.selected == Some(i));
+                        row.col(|ui| {
+                            ui.label(&r.name);
+                        });
+                        row.col(|ui| {
+                            ui.label(&r.material_type);
+                        });
+                        row.col(|ui| yes(ui, r.local.is_some()));
+                        row.col(|ui| yes(ui, r.cloud.is_some()));
+                        row.col(|ui| {
+                            ui.label(match r.printer.len() {
+                                0 => "–".to_string(),
+                                n => format!("×{n}"),
+                            });
+                        });
+                        row.col(|ui| {
+                            ui.label(r.slots.join(" "));
+                        });
+                        row.col(|ui| {
+                            ui.horizontal(|ui| {
+                                for (n, is) in r.issues.iter().enumerate() {
+                                    if n > 0 {
+                                        ui.weak("·");
+                                    }
+                                    ui.colored_label(sev_color(is.severity()), is.text());
+                                }
+                            });
+                        });
+                        if row.response().clicked() {
+                            self.selected = Some(i);
+                        }
+                    });
+                });
+        });
+    }
+}
+
+impl App {
+    fn detail(&self, ui: &mut egui::Ui) -> Option<Job> {
+        let mut job = None;
+        let (Some(d), Some(i)) = (&self.data, self.selected) else {
+            ui.weak("Select a filament");
+            return None;
+        };
+        let r = &d.rows[i];
+        ui.heading(&r.name);
+        for is in &r.issues {
+            ui.colored_label(sev_color(is.severity()), format!("• {}", is.text()));
+        }
+        ui.separator();
+
+        if let Some(li) = r.local {
+            let p = &d.store.user[li];
+            ui.strong("Creality Print preset");
+            ui.label(match p.origin {
+                Origin::User => format!("inherits: {}", p.inherits().unwrap_or("–")),
+                Origin::UserBase => "custom vendor preset (no parent, full settings)".into(),
+                Origin::System => "system".into(),
+            });
+            ui.small(p.path.strip_prefix(&d.store.root).unwrap_or(&p.path).display().to_string());
+            let (n, g) = self.inventory.on_hand(&p.name);
+            if n > 0 {
+                ui.label(format!("On hand: {n} spool(s), {:.0} g", g));
+            }
+            let busy = self.job_rx.is_some();
+            let confirm_id = egui::Id::NULL.with(("confirm-delete", &p.name));
+            let confirming = ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(if r.printer.is_empty() { "Add to printer list" } else { "Update on printer list" }))
+                    .on_hover_text("Writes this preset's settings into the printer's filament list over SSH (touchscreen restarts ~30 s)")
+                    .clicked()
+                {
+                    job = Some(Job::Push(p.name.clone()));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
+                    job = Some(Job::Edit(p.name.clone()));
+                }
+                if !confirming && ui.add_enabled(!busy, egui::Button::new("Delete preset…")).clicked() {
+                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+            if confirming {
+                let printer_id = egui::Id::NULL.with(("confirm-delete-printer", &p.name));
+                let mut also = ui.ctx().data(|m| m.get_temp::<bool>(printer_id)).unwrap_or(!r.printer.is_empty());
+                ui.group(|ui| {
+                    ui.label(format!("Delete \"{}\" from Creality Print? The files are backed up first.", p.name));
+                    if !r.printer.is_empty() && ui.checkbox(&mut also, "Also remove it from the printer's list").changed() {
+                        ui.ctx().data_mut(|m| m.insert_temp(printer_id, also));
+                    }
+                    if !r.slots.is_empty() {
+                        ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete").clicked() {
+                            job = Some(Job::Delete { name: p.name.clone(), printer: also && !r.printer.is_empty() });
+                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                        }
+                    });
+                });
+            }
+            let eff = d.store.resolve(p);
+            egui::Grid::new("eff").striped(true).show(ui, |ui| {
+                for (label, key) in [
+                    ("Vendor", "filament_vendor"),
+                    ("Type", "filament_type"),
+                    ("Nozzle °C", "nozzle_temperature"),
+                    ("First layer °C", "nozzle_temperature_initial_layer"),
+                    ("Range °C", "nozzle_temperature_range_low"),
+                    ("Bed (textured) °C", "textured_plate_temp"),
+                    ("Flow ratio", "filament_flow_ratio"),
+                    ("Pressure advance", "pressure_advance"),
+                    ("PA enabled", "enable_pressure_advance"),
+                    ("Max vol. speed", "filament_max_volumetric_speed"),
+                    ("Density", "filament_density"),
+                    ("Cost", "filament_cost"),
+                ] {
+                    ui.label(label);
+                    let mut v = cp_store::first_str(eff.get(key)).unwrap_or_default();
+                    if key == "nozzle_temperature_range_low" {
+                        v = format!("{v}–{}", cp_store::first_str(eff.get("nozzle_temperature_range_high")).unwrap_or_default());
+                    }
+                    ui.monospace(v);
+                    ui.end_row();
+                }
+            });
+            let ov = d.store.overrides(p);
+            if !ov.is_empty() {
+                ui.add_space(6.0);
+                ui.strong(format!("Overrides vs parent ({})", ov.len()));
+                egui::Grid::new("ov").striped(true).show(ui, |ui| {
+                    for (k, old, new) in ov {
+                        ui.small(k);
+                        ui.small(old.map(|o| cp_store::first_str(Some(&o)).unwrap_or_default()).unwrap_or("–".into()));
+                        ui.small(RichText::new(cp_store::first_str(Some(&new)).unwrap_or_default()).strong());
+                        ui.end_row();
+                    }
+                });
+            }
+            ui.separator();
+        }
+
+        ui.strong("Cloud");
+        match (&r.cloud, &r.cloud_id) {
+            (Some(c), _) => {
+                ui.label(format!("id {}", c.id));
+                if let Some(t) = chrono::DateTime::from_timestamp(c.last_modify_time, 0) {
+                    ui.label(format!("modified {}", t.format("%Y-%m-%d %H:%M")));
+                }
+            }
+            (None, Some(id)) => {
+                ui.label(format!("not in cloud (last known id {id})"));
+            }
+            (None, None) => {
+                ui.label("never uploaded");
+            }
+        }
+        ui.separator();
+
+        if let Some(snap) = &d.printer {
+            ui.strong(format!("Printer entries ({})", r.printer.len()));
+            for m in model::printer_entries(snap, r) {
+                ui.small(format!(
+                    "{} · base {} · PA {} · {} °C · {}",
+                    m.name,
+                    m.base_id,
+                    m.pressure_advance.as_deref().unwrap_or("?"),
+                    m.nozzle_temp.as_deref().unwrap_or("?"),
+                    m.user_material.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("")
+                ));
+            }
+            for l in &r.slots {
+                if let Some(s) = model::slot_of(snap, l) {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("In slot {l}"));
+                        swatch(ui, hex_color(&s.color));
+                    });
+                }
+            }
+        }
+        job
+    }
+}
+
+/// Rebuild the draft from the chosen preset and colour (overwrites manual edits).
+fn recompute(ed: &mut Editor, d: &Loaded) {
+    ed.error = None;
+    let (Some(name), Some(snap)) = (&ed.preset, &d.printer) else {
+        ed.draft = None;
+        return;
+    };
+    let Some(p) = d.store.find(name) else {
+        ed.error = Some(format!("preset {name} not found"));
+        return;
+    };
+    match slot_edit::from_preset(&d.store, p, snap, &ed.slot, &ed.hex) {
+        Ok((w, b)) => {
+            ed.draft = Some(w);
+            ed.binding = Some(b);
+        }
+        Err(e) => {
+            ed.draft = None;
+            ed.error = Some(format!("{e:#}"));
+        }
+    }
+}
+
+impl App {
+    fn receive_write(&mut self) {
+        let Some(rx) = &self.write_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.write_rx = None;
+        match res {
+            Ok((slot, log)) => {
+                self.notice = Some(format!(
+                    "Slot {} set to \"{}\" {}. Old values logged in {}",
+                    slot.label(),
+                    slot.name,
+                    slot.color,
+                    log.display()
+                ));
+                self.editor = None;
+                if let Some((id, loc)) = self.pending_load.take() {
+                    match &mut self.spools {
+                        Some(sp) => sp.loaded_into(id, &loc),
+                        None => {
+                            if let Ok(mut inv) = Inventory::load() {
+                                for s in inv.spools.iter_mut().filter(|s| s.location == loc) {
+                                    s.location = "Shelf".into();
+                                }
+                                if let Some(s) = inv.get_mut(id) {
+                                    s.location = loc.clone();
+                                }
+                                let _ = inv.save();
+                            }
+                        }
+                    }
+                    self.inventory = Inventory::load().unwrap_or_default();
+                }
+                self.refresh();
+            }
+            Err(e) => {
+                if self.pending_load.take().is_some() {
+                    if let Some(sp) = &mut self.spools {
+                        sp.loading_slot = false;
+                    }
+                }
+                if let Some(ed) = &mut self.editor {
+                    ed.error = Some(e.clone());
+                }
+                self.errors.push(e);
+            }
+        }
+    }
+
+    fn editor_window(&mut self, ctx: &egui::Context) {
+        let printer_name = self.machine();
+        let (Some(ed), Some(d)) = (self.editor.as_mut(), self.data.as_ref()) else { return };
+        let writing = self.write_rx.is_some();
+        if writing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let printing = d
+            .printer
+            .as_ref()
+            .and_then(|p| p.print_state.as_deref())
+            .is_some_and(|s| s == "printing" || s == "paused");
+        let mut open = true;
+        let mut cancel = false;
+        let mut send: Option<SlotWrite> = None;
+
+        egui::Window::new(format!("Slot {}", ed.slot.label()))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Now:");
+                    swatch(ui, hex_color(&ed.slot.color));
+                    ui.label(if ed.slot.name.is_empty() { "(unknown)" } else { &ed.slot.name });
+                    ui.weak(format!("{} · base {}", ed.slot.material_type, ed.slot.rfid));
+                });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.strong("Preset");
+                    ui.add(egui::TextEdit::singleline(&mut ed.filter).hint_text("filter").desired_width(220.0));
+                });
+                let f = ed.filter.to_lowercase();
+                let mut picked: Option<String> = None;
+                egui::ScrollArea::vertical().max_height(220.0).id_salt("presets").show(ui, |ui| {
+                    ui.weak("Your presets");
+                    for p in d.store.user.iter().filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f)) {
+                        if ui.selectable_label(ed.preset.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
+                            picked = Some(p.name.clone());
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.weak(format!("Creality presets for {printer_name}"));
+                    for p in d.store.system_for_printer(&printer_name).filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f)) {
+                        if ui.selectable_label(ed.preset.as_deref() == Some(p.name.as_str()), &p.name).clicked() {
+                            picked = Some(p.name.clone());
+                        }
+                    }
+                });
+                ui.separator();
+
+                let mut color_changed = false;
+                ui.horizontal(|ui| {
+                    ui.strong("Colour");
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut ed.color).changed() {
+                        ed.hex = to_hex(ed.color);
+                        color_changed = true;
+                    }
+                    if ui.add(egui::TextEdit::singleline(&mut ed.hex).desired_width(80.0)).changed() {
+                        if let Some(c) = parse_hex(&ed.hex) {
+                            ed.color = c;
+                            color_changed = true;
+                        }
+                    }
+                });
+
+                if let Some(name) = picked {
+                    ed.preset = Some(name);
+                    recompute(ed, d);
+                } else if color_changed {
+                    if let Some(w) = &mut ed.draft {
+                        w.color = to_hex(ed.color);
+                    }
+                }
+
+                if let Some(w) = &mut ed.draft {
+                    ui.separator();
+                    egui::Grid::new("draft").num_columns(2).show(ui, |ui| {
+                        ui.label("Name on printer");
+                        ui.text_edit_singleline(&mut w.name);
+                        ui.end_row();
+                        ui.label("Vendor / type");
+                        ui.label(format!("{} / {}", w.vendor, w.material_type));
+                        ui.end_row();
+                        ui.label("Base material id");
+                        ui.monospace(&w.rfid);
+                        ui.end_row();
+                        ui.label("Nozzle range °C");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut w.min_temp).range(150.0..=350.0).speed(1.0));
+                            ui.label("–");
+                            ui.add(egui::DragValue::new(&mut w.max_temp).range(150.0..=350.0).speed(1.0));
+                        });
+                        ui.end_row();
+                        ui.label("Pressure advance");
+                        ui.add(egui::DragValue::new(&mut w.pressure).range(0.0..=1.0).speed(0.001).max_decimals(3));
+                        ui.end_row();
+                    });
+                    match ed.binding {
+                        Some(Binding::Known) => {
+                            ui.small("The printer knows this name, so the slot gets a real material id.");
+                        }
+                        Some(Binding::Custom) => {
+                            ui.small(format!(
+                                "The printer doesn't know this name. The slot is bound to Generic {} ({}) and reports material id 0. \
+                                 Creality Print still maps it by type and colour. Its slot editor can't show the name, \
+                                 so pressing OK there overwrites it.",
+                                w.material_type, w.rfid
+                            ));
+                        }
+                        None => {}
+                    }
+                    ui.small("Temperatures and pressure advance for the print come from the slicer preset in the g-code; these slot values are what the printer shows and uses when printing from its own screen.");
+                }
+
+                if let Some(e) = &ed.error {
+                    ui.colored_label(sev_color(Severity::Stale), e);
+                }
+                if printing {
+                    ui.colored_label(sev_color(Severity::Warn), "The printer is printing; slots can't be changed now.");
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let valid = ed.draft.as_ref().is_some_and(|w| w.validate().is_ok());
+                    if ui.add_enabled(valid && !writing && !printing, egui::Button::new("Write to slot")).clicked() {
+                        send = ed.draft.clone();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if writing {
+                        ui.spinner();
+                        ui.label("writing…");
+                    }
+                    if let Some(w) = &ed.draft {
+                        if let Err(e) = w.validate() {
+                            ui.colored_label(sev_color(Severity::Warn), e.to_string());
+                        }
+                    }
+                });
+            });
+
+        if let Some(w) = send {
+            ed.error = None;
+            let host = self.host.clone();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let res = printer::write_slot(&host, &w)
+                    .and_then(|(before, after)| slot_edit::log_change(&host, before.as_ref(), &w, &after).map(|p| (after, p)))
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(res);
+            });
+            self.write_rx = Some(rx);
+        }
+        if (!open || cancel) && !writing {
+            self.editor = None;
+        }
+    }
+}
+
+impl App {
+    fn wizard_window(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.wizard_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.wizard_rx = None;
+                match res {
+                    Ok(msg) => {
+                        self.notice = Some(msg);
+                        self.wizard = None;
+                        self.refresh();
+                    }
+                    Err(e) => {
+                        if let Some(w) = &mut self.wizard {
+                            w.working = false;
+                            w.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+        let printer = self.machine();
+        let (Some(w), Some(d)) = (self.wizard.as_mut(), self.data.as_ref()) else { return };
+        let mut open = true;
+        let req = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("new-filament"), own_window("New filament", [820.0, 760.0]), |ui, _class| {
+            let r = egui::CentralPanel::default().show(ui, |ui| w.ui(ui, &d.store, &printer)).inner;
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                open = false;
+            }
+            r
+        });
+        if !open && !w.working {
+            self.wizard = None;
+            return;
+        }
+        let Some(req) = req else { return };
+        w.working = true;
+        let root = d.store.root.clone();
+        let host = self.host.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let run = || -> anyhow::Result<String> {
+                let store = CpStore::load(&root)?;
+                let path = crate::new_filament::write(&store, &req.draft, req.overwrite)?;
+                let mut msg = format!("Created preset \"{}\" ({}).", req.draft.name.trim(), path.display());
+                if req.to_printer {
+                    let store = CpStore::load(&root)?;
+                    match crate::printer_db::add_filament(&host, &store, req.draft.name.trim(), req.draft.name.trim(), &req.draft.color) {
+                        Ok(m) => msg += &format!(" {m}"),
+                        Err(e) => msg += &format!(" Printer list NOT updated: {e:#}"),
+                    }
+                }
+                Ok(msg)
+            };
+            let _ = tx.send(run().map_err(|e| format!("{e:#}")));
+        });
+        self.wizard_rx = Some(rx);
+    }
+}
+
+impl App {
+    fn run_job(&mut self, job: Job) {
+        let Some(d) = &self.data else { return };
+        if let Job::Edit(name) = &job {
+            let on_printer = d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == *name) && !r.printer.is_empty());
+            self.cal = Calibrate::new(&d.store, name, on_printer);
+            return;
+        }
+        let root = d.store.root.clone();
+        let host = self.host.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let run = || -> anyhow::Result<String> {
+                let store = CpStore::load(&root)?;
+                match job {
+                    Job::Push(name) => {
+                        let p = store.find(&name).ok_or_else(|| anyhow::anyhow!("no preset {name}"))?;
+                        let color = cp_store::first_str(store.resolve(p).get("default_filament_colour"))
+                            .filter(|c| c.len() == 7)
+                            .unwrap_or_else(|| "#000000".into());
+                        crate::printer_db::add_filament(&host, &store, &name, &slot_edit::display_name(&name), &color)
+                    }
+                    Job::Edit(_) => unreachable!(),
+                    Job::Save(save) => {
+                        let kv: Vec<(&str, &str)> = save.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                        let b = crate::new_filament::set_values(&store, &save.name, &kv)?;
+                        let mut msg = format!("Saved {} value(s) in \"{}\" (backup in {}).", kv.len(), save.name, b.display());
+                        if save.push {
+                            let store = CpStore::load(&root)?;
+                            let p = store.find(&save.name).ok_or_else(|| anyhow::anyhow!("no preset {}", save.name))?;
+                            let color = cp_store::first_str(store.resolve(p).get("default_filament_colour"))
+                                .filter(|c| c.len() == 7)
+                                .unwrap_or_else(|| "#000000".into());
+                            match crate::printer_db::add_filament(&host, &store, &save.name, &slot_edit::display_name(&save.name), &color) {
+                                Ok(m) => msg += &format!(" {m}"),
+                                Err(e) => msg += &format!(" Printer list NOT updated: {e:#}"),
+                            }
+                        }
+                        Ok(msg)
+                    }
+                    Job::Tidy(t) => crate::printer_tidy::apply(&host, &t.plan, t.files, t.logs),
+                    Job::Delete { name, printer } => {
+                        let b = crate::new_filament::delete(&store, &name)?;
+                        let mut msg = format!("Deleted preset \"{name}\" (backup in {}).", b.display());
+                        if printer {
+                            match crate::printer_db::remove_filament(&host, &name) {
+                                Ok(m) => msg += &format!(" {m}"),
+                                Err(e) => msg += &format!(" Printer list NOT changed: {e:#}"),
+                            }
+                        }
+                        Ok(msg)
+                    }
+                }
+            };
+            let _ = tx.send(run().map_err(|e| format!("{e:#}")));
+        });
+        self.notice = None;
+        self.job_rx = Some(rx);
+    }
+
+    fn receive_job(&mut self) {
+        let Some(rx) = &self.job_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.job_rx = None;
+        let ok = res.is_ok();
+        match res {
+            Ok(m) => self.notice = Some(m),
+            Err(e) => {
+                if let Some(c) = &mut self.cal {
+                    c.working = false;
+                    c.error = Some(e.clone());
+                }
+                if let Some(t) = &mut self.tidy {
+                    t.working = false;
+                }
+                self.errors.push(e);
+            }
+        }
+        if ok {
+            self.cal = None;
+            self.tidy = None;
+        }
+        self.refresh();
+    }
+}
+
+impl App {
+    fn extra_windows(&mut self, ctx: &egui::Context) {
+        let busy = self.job_rx.is_some();
+        if let Some(c) = &mut self.cal {
+            let mut open = true;
+            let save = c.show(ctx, &mut open);
+            if !open && !c.working {
+                self.cal = None;
+            } else if let Some(s) = save {
+                c.working = true;
+                if !busy {
+                    self.run_job(Job::Save(s));
+                }
+            }
+        }
+        if let Some(t) = &mut self.tidy {
+            let mut open = true;
+            let req = t.show(ctx, &self.host, &mut open);
+            if !open && !t.working {
+                self.tidy = None;
+            } else if let Some(r) = req {
+                t.working = true;
+                if !busy {
+                    self.run_job(Job::Tidy(r));
+                }
+            }
+        }
+        if let (Some(sp), Some(d)) = (&mut self.spools, &self.data) {
+            let mut open = true;
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("spools"), own_window("Spools", [1100.0, 640.0]), |ui, _class| {
+                egui::CentralPanel::default().show(ui, |ui| sp.ui(ui, &d.store, d.printer.as_ref()));
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    open = false;
+                }
+            });
+            let req = sp.load_request.take();
+            if !open {
+                self.spools = None;
+                self.inventory = Inventory::load().unwrap_or_default();
+            }
+            if let Some((id, slot)) = req {
+                self.load_spool(id, slot);
+            }
+        }
+    }
+}
+
+/// A separate OS window (resizable, movable outside the main window) with the app icon.
+fn own_window(title: &str, size: [f32; 2]) -> egui::ViewportBuilder {
+    let mut b = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_app_id("filament-manager");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        b = b.with_icon(icon);
+    }
+    b
+}
+
+impl App {
+    /// Write a CFS slot from a spool's preset and colour (same path as the slot editor).
+    fn load_spool(&mut self, id: u32, slot: Slot) {
+        let fail = |app: &mut App, e: String| {
+            if let Some(sp) = &mut app.spools {
+                sp.loading_slot = false;
+            }
+            app.errors.push(e);
+        };
+        if self.write_rx.is_some() {
+            return fail(self, "another slot change is still running".into());
+        }
+        let Some(d) = &self.data else { return };
+        let Some(snap) = &d.printer else { return fail(self, "printer not loaded".into()) };
+        let spool = crate::inventory::Inventory::load().ok().and_then(|i| i.spools.into_iter().find(|s| s.id == id));
+        let Some(spool) = spool else { return fail(self, format!("spool {id} not found")) };
+        let Some(preset) = d.store.find(&spool.preset) else {
+            return fail(self, format!("spool {id}: preset \"{}\" not found in Creality Print", spool.preset));
+        };
+        let w = match slot_edit::from_preset(&d.store, preset, snap, &slot, &spool.color) {
+            Ok((w, _)) => w,
+            Err(e) => return fail(self, format!("{e:#}")),
+        };
+        let loc = crate::ui_extra::slot_location(&slot);
+        let host = self.host.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let res = printer::write_slot(&host, &w)
+                .and_then(|(before, after)| slot_edit::log_change(&host, before.as_ref(), &w, &after).map(|p| (after, p)))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(res);
+        });
+        self.notice = None;
+        self.pending_load = Some((id, loc));
+        self.write_rx = Some(rx);
+    }
+}

@@ -1,0 +1,80 @@
+# How Creality Print, the cloud and the K2 Pro share filaments
+
+Found on 2026-11-28 with Creality Print 7.3 (flatpak), K2 Pro firmware with CFS 1.5.3, and the
+CrealityPrint source at commit 9c930d8.
+
+## The flow
+
+```
+Creality Print user preset ──upload──▶ Creality cloud ──download──▶ printer material DB ◀── CFS slot (by name)
+  user/<uid>/filament/*.json             profile/user/*                usrMaterial/<uid>/<cloud id>
+  .info setting_id = cloud id
+```
+
+- Creality Print never writes filaments to the printer directly. The printer is bound to the
+  same cloud account and downloads user presets from there itself.
+- The printer **only appends**. Each download of a preset adds another entry
+  (`usrMaterial/<uid>/<id>`, `<id>-1`, …), and entries for presets deleted in the cloud stay.
+  On 2026-11-28 it held 43 user entries for 9 cloud presets.
+- A CFS slot refers to a material by **name**, plus the Creality base id in `rfid`
+  (`00001` = Generic PLA). The CFS reads only Creality's own RFID tags, so third-party spools
+  (Anycubic, Elegoo, …) always need the slot set by hand.
+
+## Printer websocket `ws://<host>:9999` (JSON text frames)
+
+| Request | Reply key | Notes |
+|---|---|---|
+| `{"method":"get","params":{"reqMaterials":1}}` | `retMaterials[]` | `{base:{id,brand,name,meterialType,minTemp,maxTemp,…}, kvParam:{…all slicer keys…}, userMaterial?:"/mnt/UDISK/creality/userdata/box/usrMaterial/<uid>/<id>[-n]"}` |
+| `{"method":"get","params":{"boxsInfo":1}}` | `boxsInfo` | `materialBoxs[]`: `type` 0 = CFS, 1 = external spool; `materials[]` = slots |
+| `{"method":"get","params":{"boxConfig":1}}` | `boxConfig` | `autoRefill`, `cAutoFeed`, … |
+| `{"method":"set","params":{"modifyMaterial":{boxId,id,rfid,type,vendor,name,color,minTemp,maxTemp,pressure}}}` | | Set slot `id` (0–3 = A–D) of `boxId`. `color` is `#0rrggbb` (an extra `0` after `#`). Clear a slot with empty strings and 0. |
+| | | The printer resolves the slot by **name**: a name missing from its material DB is stored with `rfid` `0` and an empty type in `same_material`, whatever `rfid` was sent. Creality Print still maps such a slot by type and colour (cube test, slot B, 2026-11-28). |
+| `{"method":"set","params":{"refreshBox":{boxId,materialId}}}` | | Re-read the RFID |
+
+The printer also pushes a large status object about once a second; ignore what you didn't ask for.
+No websocket call exists for adding or deleting material DB entries.
+
+## Cloud `https://api.crealitycloud.com` (POST JSON)
+
+Headers: `__CXY_UID_`, `__CXY_TOKEN_` (from `Creality.conf` → `cloud`), `__CXY_APP_ID_: creality_model`,
+`__CXY_PLATFORM_: 11`, `__CXY_BRAND_: creality`, `__CXY_APP_CH_: creality`, `__CXY_OS_VER_: linux`,
+`__CXY_DUID_: xxxmac` (Creality Print sends this fixed value on Linux), `__CXY_APP_VER_`, `__CXY_REQUESTID_` (uuid).
+Response `{"code":0,"result":…}`; code 4 = token expired.
+
+| Path | Body | |
+|---|---|---|
+| `/api/cxy/v2/slice/profile/user/list` | `{"version":""}` | `result.list[]`: `{id,type:"materia"\|"sync_data",lastModifyTime,nozzleDiameter[],printerIntName,version,zipUrl}` |
+| `/api/cxy/v2/slice/profile/user/deleteProfile` | `{"id":"<setting id>"}` | |
+| `/api/cxy/v2/slice/profile/user/preUploadProfile` | `{"md5","type"}` | returns `id` + OSS upload policy; then multipart POST of the file to `uploadPolicy.Host` |
+| `/api/cxy/v2/slice/profile/user/editProfile` | | update an existing id |
+
+## Printer files (root SSH)
+
+Turn on root access on the printer's screen and install an SSH key for `root` in
+`/etc/dropbear/authorized_keys` (the printer runs Dropbear, which ignores `~/.ssh/authorized_keys`).
+
+`/mnt/UDISK/creality/userdata/box/`:
+- `material_database.json`: the material list, a stored copy of a cloud API reply (`result.list`). Read at startup by
+  master-server, app-server, display-server, web-server and Monitor (`/etc/init.d/app`); after editing, run
+  `/etc/init.d/app restart` (Klipper and Moonraker keep running). Factory copy: `/etc/sysConfig/defData/material/material_database.json`.
+- `usrMaterial/userMaterial.json` + `usrMaterial/<uid>/<cloud id>[-n]`: downloaded user presets.
+- An entry with a `userMaterial` path makes Creality Print check the cloud login for that slot (LoginTip.cpp);
+  entries without one work logged out.
+
+`tools/clean_printer_db.py` builds a cleaned list from a copy of the file: one entry per filament, cloud paths
+removed, optionally one filament added. The app's "Add to printer list" and "Delete" use the same format.
+
+Network intrusion prevention (e.g. UniFi IPS signature 2003068, "ET SCAN Potential SSH Scan") can block
+port 22 for minutes after a burst of SSH connections. The app reuses one SSH connection to avoid that.
+
+## Creality Print and preset files
+
+With "sync user presets" off (Preferences), Creality Print only writes a user preset when you save it
+there; `save_user_presets` runs from the cloud sync. Writing preset files while it runs is therefore safe;
+they show up after a restart. Logged out, it reads presets from `user/default/` instead of `user/<uid>/`.
+
+## Observations without the cloud
+
+- A cloud delete did not remove the printer's entry (watched for 15 minutes), and a newly uploaded
+  preset had not reached the printer after 24 minutes: the printer syncs with the cloud only now and then.
+- A printer without internet keeps its material file as it is, so a cleaned list stays clean.

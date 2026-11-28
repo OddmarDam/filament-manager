@@ -1,0 +1,401 @@
+//! "New filament" window: from SpoolmanDB, from scratch, or from a downloaded profile file.
+
+use crate::cp_store::CpStore;
+use crate::new_filament::{self, Draft};
+use crate::spoolman::{self, Db};
+use eframe::egui::{self, Color32, Sense, vec2};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+pub struct Create {
+    pub draft: Draft,
+    pub to_printer: bool,
+    pub overwrite: bool,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Source {
+    Spoolman,
+    Manual,
+    File,
+}
+
+const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
+const AMBER: Color32 = Color32::from_rgb(0xe0, 0x9b, 0x2d);
+
+pub struct Wizard {
+    source: Source,
+    // SpoolmanDB
+    db: Option<Arc<Db>>,
+    loading: Option<Receiver<anyhow::Result<Db>>>,
+    load_error: Option<String>,
+    query: String,
+    searched: String,
+    results: Vec<usize>,
+    picked: Option<usize>,
+    // From scratch
+    m_vendor: String,
+    m_material: String,
+    // From file
+    f_path: String,
+    downloads: Vec<PathBuf>,
+    // The draft being edited
+    draft: Option<Draft>,
+    cost_on: bool,
+    to_printer: bool,
+    overwrite: bool,
+    pub error: Option<String>,
+    pub working: bool,
+    cp_running: bool,
+    cp_checked: Instant,
+}
+
+impl Wizard {
+    pub fn new() -> Self {
+        let mut w = Wizard {
+            source: Source::Spoolman,
+            db: None,
+            loading: None,
+            load_error: None,
+            query: String::new(),
+            searched: String::new(),
+            results: vec![],
+            picked: None,
+            m_vendor: String::new(),
+            m_material: "PLA".into(),
+            f_path: String::new(),
+            downloads: crate::import::recent_downloads(8),
+            draft: None,
+            cost_on: false,
+            to_printer: true,
+            overwrite: false,
+            error: None,
+            working: false,
+            cp_running: new_filament::creality_print_running(),
+            cp_checked: Instant::now(),
+        };
+        w.load(false);
+        w
+    }
+
+    fn load(&mut self, force: bool) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(spoolman::load(force));
+        });
+        self.loading = Some(rx);
+    }
+
+    fn poll(&mut self) {
+        if let Some(rx) = &self.loading {
+            if let Ok(r) = rx.try_recv() {
+                self.loading = None;
+                match r {
+                    Ok(db) => {
+                        self.db = Some(Arc::new(db));
+                        self.load_error = None;
+                        self.searched.clear(); // re-run the search
+                    }
+                    Err(e) => self.load_error = Some(format!("{e:#}")),
+                }
+            }
+        }
+        if self.cp_checked.elapsed() > Duration::from_secs(1) {
+            self.cp_running = new_filament::creality_print_running();
+            self.cp_checked = Instant::now();
+        }
+    }
+
+    fn set_draft(&mut self, r: anyhow::Result<Draft>) {
+        match r {
+            Ok(d) => {
+                self.cost_on = d.cost.is_some();
+                self.draft = Some(d);
+                self.error = None;
+            }
+            Err(e) => {
+                self.draft = None;
+                self.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Returns a request to create the preset when the user clicks Create.
+    /// Draws the window's contents; the caller puts it in its own OS window.
+    pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) -> Option<Create> {
+        self.poll();
+        ui.ctx().request_repaint_after(if self.loading.is_some() || self.working { Duration::from_millis(100) } else { Duration::from_secs(1) });
+        let create;
+        {
+            {
+                ui.horizontal(|ui| {
+                    for (s, label) in [(Source::Spoolman, "From SpoolmanDB"), (Source::Manual, "From scratch"), (Source::File, "From a profile file")] {
+                        if ui.selectable_label(self.source == s, label).clicked() && self.source != s {
+                            self.source = s;
+                            self.draft = None;
+                            self.picked = None;
+                            self.error = None;
+                        }
+                    }
+                });
+                ui.separator();
+                match self.source {
+                    Source::Spoolman => self.spoolman_ui(ui, store, printer),
+                    Source::Manual => self.manual_ui(ui, store, printer),
+                    Source::File => self.file_ui(ui, store, printer),
+                }
+                create = self.draft_ui(ui, store, printer);
+            }
+        }
+        create
+    }
+
+    fn spoolman_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
+        ui.horizontal(|ui| {
+            ui.strong("Search");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("e.g. anycubic basic black").desired_width(320.0));
+            if self.draft.is_none() && self.picked.is_none() {
+                r.request_focus();
+            }
+            if self.loading.is_some() {
+                ui.spinner();
+                ui.label("loading SpoolmanDB…");
+            } else if let Some(db) = &self.db {
+                ui.weak(format!("{} filaments{}", db.items.len(), if db.stale { " (offline: cached copy)" } else { "" }));
+                if ui.small_button("update").on_hover_text("Download SpoolmanDB again").clicked() {
+                    self.load(true);
+                }
+            }
+        });
+        if let Some(e) = &self.load_error {
+            ui.colored_label(RED, e);
+        }
+        let Some(db) = self.db.clone() else { return };
+        if self.query != self.searched {
+            self.searched = self.query.clone();
+            self.results = spoolman::search_idx(&db.items, &self.query, 300);
+        }
+        let mut pick = None;
+        egui::ScrollArea::vertical().id_salt("hits").max_height(180.0).show(ui, |ui| {
+            if self.results.is_empty() && !self.query.trim().is_empty() {
+                ui.weak("No matches. Try fewer words, or use \"From scratch\" / \"From a profile file\" for brands SpoolmanDB doesn't have.");
+            }
+            for &i in &self.results {
+                let f = &db.items[i];
+                ui.horizontal(|ui| {
+                    swatch(ui, f.color().as_deref());
+                    let label = format!(
+                        "{} · {} · {}   {} °C · bed {} °C{}",
+                        f.manufacturer,
+                        f.name,
+                        f.material,
+                        f.extruder_temp.map(new_filament::fmt).unwrap_or("?".into()),
+                        f.bed_temp.map(new_filament::fmt).unwrap_or("?".into()),
+                        f.weight.map(|w| format!(" · {} g", new_filament::fmt(w))).unwrap_or_default()
+                    );
+                    if ui.selectable_label(self.picked == Some(i), label).clicked() {
+                        pick = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = pick {
+            self.picked = Some(i);
+            let r = new_filament::from_spoolman(store, &db.items, &db.items[i], printer);
+            self.set_draft(r);
+        }
+    }
+
+    fn manual_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
+        ui.label("For brands SpoolmanDB doesn't have. Starts from Creality's preset for the material; you fill in the rest.");
+        let mut start = false;
+        ui.horizontal(|ui| {
+            ui.label("Brand");
+            ui.add(egui::TextEdit::singleline(&mut self.m_vendor).hint_text("e.g. Copymaster3D").desired_width(180.0));
+            ui.label("Material");
+            egui::ComboBox::from_id_salt("material").selected_text(&self.m_material).show_ui(ui, |ui| {
+                for m in new_filament::materials(store, printer) {
+                    ui.selectable_value(&mut self.m_material, m.clone(), m);
+                }
+            });
+            start = ui.add_enabled(!self.m_vendor.trim().is_empty(), egui::Button::new("Start")).clicked();
+        });
+        if start {
+            let r = new_filament::manual(store, &self.m_vendor, &self.m_material, printer);
+            self.set_draft(r);
+        }
+    }
+
+    fn file_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
+        ui.label("An OrcaSlicer, Bambu Studio or Creality Print filament profile (.json), e.g. from the Export button on 3dfilamentprofiles.com.");
+        let mut load: Option<PathBuf> = None;
+        ui.horizontal(|ui| {
+            ui.label("File");
+            ui.add(egui::TextEdit::singleline(&mut self.f_path).hint_text("/path/to/profile.json").desired_width(460.0));
+            if ui.add_enabled(!self.f_path.trim().is_empty(), egui::Button::new("Load")).clicked() {
+                load = Some(PathBuf::from(self.f_path.trim()));
+            }
+        });
+        if !self.downloads.is_empty() {
+            ui.weak("Recent .json files in Downloads:");
+            for p in &self.downloads {
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if ui.link(name).clicked() {
+                    self.f_path = p.display().to_string();
+                    load = Some(p.clone());
+                }
+            }
+        }
+        if ui.small_button("refresh list").clicked() {
+            self.downloads = crate::import::recent_downloads(8);
+        }
+        if let Some(p) = load {
+            let r = crate::import::from_file(store, &p, printer);
+            self.set_draft(r);
+        }
+    }
+
+    fn draft_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) -> Option<Create> {
+        let Some(d) = &mut self.draft else {
+            if let Some(e) = &self.error {
+                ui.colored_label(RED, e);
+            }
+            return None;
+        };
+        let mut create = None;
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("draft").show(ui, |ui| {
+            egui::Grid::new("draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Preset name");
+                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(320.0));
+                ui.end_row();
+                ui.label("Vendor");
+                ui.add(egui::TextEdit::singleline(&mut d.vendor).desired_width(200.0));
+                ui.end_row();
+                ui.label("Based on");
+                egui::ComboBox::from_id_salt("parent").selected_text(&d.parent).width(320.0).show_ui(ui, |ui| {
+                    for p in new_filament::parents_for(store, &d.material, printer) {
+                        ui.selectable_value(&mut d.parent, p.name.clone(), &p.name);
+                    }
+                });
+                ui.end_row();
+                ui.label("Colour");
+                ui.horizontal(|ui| {
+                    let mut rgb = parse_hex(&d.color).unwrap_or([128, 128, 128]);
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                        d.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut d.color).desired_width(80.0));
+                });
+                ui.end_row();
+                ui.label("Nozzle °C");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut d.nozzle).range(150.0..=350.0));
+                    ui.label("first layer");
+                    ui.add(egui::DragValue::new(&mut d.first_layer).range(150.0..=350.0));
+                    ui.label("range");
+                    ui.add(egui::DragValue::new(&mut d.range_low).range(150.0..=350.0));
+                    ui.label("–");
+                    ui.add(egui::DragValue::new(&mut d.range_high).range(150.0..=350.0));
+                });
+                ui.end_row();
+                ui.label("Bed °C");
+                ui.add(egui::DragValue::new(&mut d.bed).range(0.0..=130.0))
+                    .on_hover_text("Set for the textured and the smooth (hot) plate, first and other layers");
+                ui.end_row();
+                ui.label("Density g/cm³");
+                ui.add(egui::DragValue::new(&mut d.density).range(0.5..=3.0).speed(0.01).max_decimals(2));
+                ui.end_row();
+                ui.label("Price per kg");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.cost_on, "");
+                    if self.cost_on {
+                        let c = d.cost.get_or_insert(0.0);
+                        ui.add(egui::DragValue::new(c).range(0.0..=10000.0));
+                    } else {
+                        d.cost = None;
+                        ui.weak("keep the parent's");
+                    }
+                });
+                ui.end_row();
+                optional(ui, "Flow ratio", &mut d.flow_ratio, 0.95, 0.005, 0.5..=1.5);
+                optional(ui, "Pressure advance", &mut d.pressure_advance, 0.04, 0.001, 0.0..=1.0);
+                optional(ui, "Max volumetric mm³/s", &mut d.max_volumetric, 12.0, 0.5, 1.0..=100.0);
+                ui.label("Notes");
+                ui.small(&d.notes);
+                ui.end_row();
+            });
+            ui.small("Speeds, fans, retraction and g-code come from the preset it's based on.");
+        });
+
+        ui.separator();
+        ui.checkbox(&mut self.to_printer, "Also add it to the printer's filament list")
+            .on_hover_text("Over SSH. The touchscreen restarts for about half a minute; refused while printing.");
+        ui.checkbox(&mut self.overwrite, "Replace a preset with the same name (backed up first)");
+
+        let valid = new_filament::validate(store, d);
+        if let Err(e) = &valid {
+            ui.colored_label(AMBER, e.to_string());
+        }
+        if self.cp_running {
+            ui.colored_label(
+                AMBER,
+                "Creality Print is running: that's fine, but it only shows the new preset after a restart. \
+                 If you replace a preset, don't save that preset in Creality Print before restarting it.",
+            );
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(RED, e);
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(valid.is_ok() && !self.working, egui::Button::new("Create preset")).clicked() {
+                self.error = None;
+                create = Some(Create { draft: d.clone(), to_printer: self.to_printer, overwrite: self.overwrite });
+            }
+            if self.working {
+                ui.spinner();
+                ui.label(if self.to_printer { "writing preset and updating the printer…" } else { "writing preset…" });
+            }
+        });
+        create
+    }
+}
+
+/// A row with a checkbox: unticked keeps the parent's value.
+fn optional(ui: &mut egui::Ui, label: &str, v: &mut Option<f64>, default: f64, speed: f64, range: std::ops::RangeInclusive<f64>) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let mut on = v.is_some();
+        if ui.checkbox(&mut on, "").changed() {
+            *v = if on { Some(default) } else { None };
+        }
+        match v {
+            Some(x) => {
+                ui.add(egui::DragValue::new(x).range(range).speed(speed).max_decimals(3));
+            }
+            None => {
+                ui.weak("keep the parent's until you calibrate");
+            }
+        }
+    });
+    ui.end_row();
+}
+
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+fn swatch(ui: &mut egui::Ui, hex: Option<&str>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    if let Some(c) = hex.and_then(parse_hex) {
+        ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
+    }
+    ui.painter().rect_stroke(rect, 3.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+}

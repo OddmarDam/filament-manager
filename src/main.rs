@@ -1,0 +1,74 @@
+mod app;
+mod backup;
+mod new_filament;
+mod printer_db;
+mod wizard;
+mod import;
+mod calibrate;
+mod inventory;
+mod printer_tidy;
+mod ui_extra;
+mod settings;
+mod cloud;
+mod cp_store;
+mod model;
+mod printer;
+mod slot_edit;
+mod spoolman;
+
+/// Small command line for scripted changes; with no arguments the window opens.
+///   filament-manager push   "<preset>"            add/update it on the printer's list
+///   filament-manager delete "<preset>" [--printer] delete the Creality Print preset (backup first)
+///   filament-manager set    "<preset>" key=value… set single values in a user preset
+fn cli(args: &[String]) -> anyhow::Result<()> {
+    let host = settings::Settings::load().host;
+    anyhow::ensure!(!host.is_empty(), "no printer address: set it in the app or with K2_HOST");
+    let store = cp_store::CpStore::load(&cp_store::find_root()?)?;
+    let name = args.get(1).ok_or_else(|| anyhow::anyhow!("missing preset name"))?;
+    match args[0].as_str() {
+        "push" => {
+            let p = store.find(name).ok_or_else(|| anyhow::anyhow!("no preset {name}"))?;
+            let color = cp_store::first_str(store.resolve(p).get("default_filament_colour")).filter(|c| c.len() == 7).unwrap_or("#000000".into());
+            println!("{}", printer_db::add_filament(&host, &store, name, &slot_edit::display_name(name), &color)?);
+        }
+        "delete" => {
+            let b = new_filament::delete(&store, name)?;
+            println!("Deleted preset \"{name}\"; backup in {}", b.display());
+            if args.iter().any(|a| a == "--printer") {
+                println!("{}", printer_db::remove_filament(&host, name)?);
+            }
+        }
+        "set" => {
+            let kv: Vec<(&str, &str)> = args[2..].iter().filter_map(|a| a.split_once('=')).collect();
+            if kv.is_empty() {
+                anyhow::bail!("give key=value pairs");
+            }
+            let b = new_filament::set_values(&store, name, &kv)?;
+            println!("Updated \"{name}\": {kv:?}; backup in {}", b.display());
+        }
+        other => anyhow::bail!("unknown command {other}"),
+    }
+    Ok(())
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        if let Err(e) = cli(&args) {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Filament Manager")
+            .with_app_id("filament-manager")
+            .with_inner_size([1600.0, 900.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).expect("embedded icon is a valid PNG"),
+            ),
+        ..Default::default()
+    };
+    eframe::run_native("Filament Manager", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}

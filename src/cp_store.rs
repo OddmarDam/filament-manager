@@ -1,0 +1,287 @@
+//! Creality Print's on-disk configuration: system presets, user presets and
+//! the `.info` sidecars that link a user preset to its cloud copy.
+//!
+//! Layout (CP 7.x, flatpak):
+//! `~/.var/app/io.github.crealityofficial.CrealityPrint/config/Creality/Creality Print/<ver>/`
+//!   `Creality.conf`                      JSON, `cloud.user_id` / `cloud.token`
+//!   `system/Creality/filament/*.json`    vendor presets, chained with `inherits`
+//!   `user/<uid>/filament/*.json`         user presets (overrides on top of `inherits`)
+//!   `user/<uid>/filament/base/*.json`    "custom vendor" presets: full settings, no parent
+//!   `*.info`                             `setting_id` = cloud id, `base_id`, `updated_time`
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub type Json = Map<String, Value>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    System,
+    /// `user/<uid>/filament/*.json`: inherits from a system preset.
+    User,
+    /// `user/<uid>/filament/base/*.json`: standalone custom-vendor preset.
+    UserBase,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Info {
+    pub setting_id: String,
+    pub base_id: String,
+    pub user_id: String,
+    pub updated_time: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Preset {
+    pub name: String,
+    pub path: PathBuf,
+    pub origin: Origin,
+    pub raw: Json,
+    pub info: Option<Info>,
+}
+
+impl Preset {
+    pub fn inherits(&self) -> Option<&str> {
+        self.raw
+            .get("inherits")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    }
+    /// System presets with `instantiation: false` are abstract parents (fdm_filament_pla, ...).
+    pub fn is_abstract(&self) -> bool {
+        self.raw.get("instantiation").and_then(Value::as_str) == Some("false")
+    }
+    pub fn compatible_printers(&self) -> Vec<String> {
+        match self.raw.get("compatible_printers") {
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            _ => vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CloudLogin {
+    pub user_id: String,
+    pub token: String,
+}
+
+#[derive(Debug, Default)]
+pub struct CpStore {
+    pub root: PathBuf,
+    pub user_id: Option<String>,
+    pub login: Option<CloudLogin>,
+    /// Printer preset selected in Creality Print (`presets.machine`).
+    pub selected_machine: Option<String>,
+    /// Creality printer presets that can be chosen (system/Creality/machine).
+    pub machines: Vec<String>,
+    pub system: BTreeMap<String, Preset>,
+    pub user: Vec<Preset>,
+}
+
+/// Newest `Creality Print/<major.minor>` directory.
+pub fn find_root() -> Result<PathBuf> {
+    let home = directories::BaseDirs::new()
+        .ok_or_else(|| anyhow!("no home directory"))?
+        .home_dir()
+        .to_path_buf();
+    let candidates = [
+        home.join(".var/app/io.github.crealityofficial.CrealityPrint/config/Creality/Creality Print"),
+        home.join(".config/Creality/Creality Print"),
+    ];
+    for base in candidates {
+        let Ok(rd) = fs::read_dir(&base) else { continue };
+        let mut versions: Vec<(Vec<u32>, PathBuf)> = rd
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let v: Option<Vec<u32>> = name.split('.').map(|p| p.parse().ok()).collect();
+                v.map(|v| (v, e.path()))
+            })
+            .collect();
+        versions.sort();
+        if let Some((_, p)) = versions.pop() {
+            return Ok(p);
+        }
+    }
+    Err(anyhow!("Creality Print config directory not found"))
+}
+
+pub fn parse_info(text: &str) -> Info {
+    let mut info = Info::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim().to_string();
+        match k.trim() {
+            "setting_id" => info.setting_id = v,
+            "base_id" => info.base_id = v,
+            "user_id" => info.user_id = v,
+            "updated_time" => info.updated_time = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    info
+}
+
+fn read_json(path: &Path) -> Result<Json> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    match serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))? {
+        Value::Object(m) => Ok(m),
+        _ => Err(anyhow!("{} is not a JSON object", path.display())),
+    }
+}
+
+fn load_dir(dir: &Path, origin: Origin, out: &mut Vec<Preset>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = read_json(&path) else { continue };
+        let name = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| path.file_stem().unwrap().to_string_lossy().to_string());
+        let info = fs::read_to_string(path.with_extension("info")).ok().map(|t| parse_info(&t));
+        out.push(Preset { name, path, origin, raw, info });
+    }
+}
+
+impl CpStore {
+    pub fn load(root: &Path) -> Result<Self> {
+        let mut store = CpStore { root: root.to_path_buf(), ..Default::default() };
+
+        if let Ok(conf) = read_json(&root.join("Creality.conf")) {
+            store.selected_machine = conf.get("presets").and_then(|p| p.get("machine")).and_then(Value::as_str).map(String::from);
+            if let Some(Value::Object(c)) = conf.get("cloud") {
+                let uid = c.get("user_id").and_then(Value::as_str).unwrap_or("").to_string();
+                let token = c.get("token").and_then(Value::as_str).unwrap_or("").to_string();
+                if !uid.is_empty() {
+                    store.user_id = Some(uid.clone());
+                }
+                if !uid.is_empty() && !token.is_empty() {
+                    store.login = Some(CloudLogin { user_id: uid, token });
+                }
+            }
+        }
+
+        let mut machines = Vec::new();
+        load_dir(&root.join("system/Creality/machine"), Origin::System, &mut machines);
+        store.machines = machines.into_iter().filter(|m| !m.is_abstract() && m.name.contains(" nozzle")).map(|m| m.name).collect();
+        store.machines.sort();
+
+        let mut sys = Vec::new();
+        load_dir(&root.join("system/Creality/filament"), Origin::System, &mut sys);
+        store.system = sys.into_iter().map(|p| (p.name.clone(), p)).collect();
+
+        // Logged-in user dir first, else "default".
+        let uid = store.user_id.clone().unwrap_or_else(|| "default".into());
+        let fil = root.join("user").join(&uid).join("filament");
+        load_dir(&fil, Origin::User, &mut store.user);
+        load_dir(&fil.join("base"), Origin::UserBase, &mut store.user);
+        Ok(store)
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Preset> {
+        self.user.iter().find(|p| p.name == name).or_else(|| self.system.get(name))
+    }
+
+    /// Effective settings: the `inherits` chain merged root-first, child keys win.
+    pub fn resolve(&self, preset: &Preset) -> Json {
+        let mut chain = vec![preset];
+        let mut cur = preset;
+        while let Some(parent) = cur.inherits().and_then(|n| self.find(n)) {
+            if chain.iter().any(|p| p.name == parent.name) || chain.len() > 16 {
+                break; // cycle guard
+            }
+            chain.push(parent);
+            cur = parent;
+        }
+        let mut out = Json::new();
+        for p in chain.iter().rev() {
+            for (k, v) in &p.raw {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+
+    /// Keys whose value differs from the parent's effective value.
+    pub fn overrides(&self, preset: &Preset) -> Vec<(String, Option<Value>, Value)> {
+        let Some(parent) = preset.inherits().and_then(|n| self.find(n)) else {
+            return vec![];
+        };
+        let base = self.resolve(parent);
+        const META: &[&str] = &["name", "inherits", "from", "version", "filament_settings_id", "base_id", "setting_id", "is_custom_defined"];
+        preset
+            .raw
+            .iter()
+            .filter(|(k, _)| !META.contains(&k.as_str()))
+            .filter(|(k, v)| base.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), base.get(k).cloned(), v.clone()))
+            .collect()
+    }
+
+    /// System presets usable as a parent for a filament on this printer preset.
+    pub fn system_for_printer<'a>(&'a self, printer: &str) -> impl Iterator<Item = &'a Preset> + 'a {
+        let printer = printer.to_string();
+        self.system
+            .values()
+            .filter(move |p| !p.is_abstract() && p.compatible_printers().iter().any(|c| *c == printer))
+    }
+}
+
+/// First element of an array-of-strings value, or the string itself.
+pub fn first_str(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => a.first().and_then(|x| x.as_str()).map(String::from),
+        other => Some(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_store() -> CpStore {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");
+        CpStore::load(&root).unwrap()
+    }
+
+    #[test]
+    fn info_parses() {
+        let i = parse_info("sync_info = \nuser_id = 7\nsetting_id = abc\nbase_id = GFSA04\nupdated_time = 1780739724\n");
+        assert_eq!(i.setting_id, "abc");
+        assert_eq!(i.base_id, "GFSA04");
+        assert_eq!(i.updated_time, 1780739724);
+    }
+
+    #[test]
+    fn elegoo_resolves_over_generic_pla() {
+        let s = fixture_store();
+        let p = s.user.iter().find(|p| p.name == "Elegoo PLA").unwrap();
+        let eff = s.resolve(p);
+        assert_eq!(first_str(eff.get("hot_plate_temp")).as_deref(), Some("65"));
+        // Inherited from the system chain, not present in the user file:
+        assert!(p.raw.get("nozzle_temperature").is_none());
+        assert!(eff.get("nozzle_temperature").is_some());
+        assert_eq!(first_str(eff.get("filament_type")).as_deref(), Some("PLA"));
+        let ov: Vec<_> = s.overrides(p).into_iter().map(|o| o.0).collect();
+        assert!(ov.contains(&"hot_plate_temp".to_string()));
+    }
+
+    #[test]
+    fn base_presets_are_standalone() {
+        let s = fixture_store();
+        let p = s.user.iter().find(|p| p.name.starts_with("Anycubic PLA Basic")).unwrap();
+        assert_eq!(p.origin, Origin::UserBase);
+        assert!(p.inherits().is_none());
+    }
+}

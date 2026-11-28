@@ -1,0 +1,69 @@
+# Filament Manager for Creality K2 + CFS
+
+A Linux desktop app (Rust, egui) for keeping filament presets in order between
+**Creality Print**, the **Creality cloud** and a **K2 / K2 Plus / K2 Pro with CFS**.
+
+Unofficial and not affiliated with Creality. It edits Creality Print preset files and, over root SSH,
+the printer's own material list. It makes a backup before every change, but use it at your own risk.
+
+## Why
+
+One filament lives in four places that drift apart: Creality Print's system presets, your user presets,
+the Creality cloud, and the printer's material list (which feeds the touchscreen and the CFS slots).
+The printer downloads user presets from the cloud and never removes old ones, so its list fills up
+with duplicates and `- Copy(1)` leftovers. Third-party spools are not recognised by the CFS's RFID
+reader, so their slots have to be set by hand. [docs/protocol.md](docs/protocol.md) explains how it
+all fits together.
+
+## What it does
+
+- **Overview**: every filament with where it lives (local / cloud / printer ×N / CFS slot) and problems
+  flagged: duplicate printer entries, printer entries whose preset is gone, `Copy(n)` presets, presets
+  the printer can't see, presets for other nozzles. Click one for its effective settings and what it
+  changes from its parent.
+- **CFS slots**: set a slot's name, colour, temperatures and pressure advance from one of your presets.
+- **New filament** from [SpoolmanDB](https://github.com/Donkie/SpoolmanDB), from scratch, or from an
+  OrcaSlicer / Bambu / Creality profile file. Creates a Creality Print preset that inherits from the
+  matching Creality preset for your printer, and can add it to the printer's list.
+- **Edit values** (flow, pressure advance, temperatures, ...) after calibrating; optionally updates the printer too.
+- **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
+- **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
+- **Tidy printer**: delete old print files and logs (shows what it will delete first).
+
+## Requirements
+
+- Linux with Creality Print 7.x (the flatpak, or a native install using `~/.config/Creality/Creality Print`).
+- A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
+- For the printer list and Tidy: root access turned on in the printer's settings, and your SSH key in
+  `/etc/dropbear/authorized_keys` on the printer.
+- Turn off "sync user presets" in Creality Print if you don't want presets uploaded to the cloud.
+
+## Build and run
+
+```
+cargo build --release
+./target/release/filament-manager   # or: tools/install-desktop.sh for a menu entry and icon
+cargo test
+```
+
+Enter the printer's name or IP in the Printer field and pick your printer model; both are saved in
+`~/.config/filament-manager/settings.json`. `K2_HOST` overrides the address.
+
+Command line for scripted changes:
+
+```
+filament-manager push   "<preset>"             # add/update it on the printer's list
+filament-manager delete "<preset>" [--printer] # delete the preset (backup first), optionally from the printer too
+filament-manager set    "<preset>" key=value…  # set values in a user preset
+```
+
+Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/share/filament-manager/spools.json`.
+
+## Cloud
+
+Comparing with the Creality cloud is off by default ("Cloud" checkbox). It uses Creality's unofficial
+API with the login Creality Print already stored, and only reads.
+
+## Licence
+
+MIT or Apache-2.0, at your option.
