@@ -71,12 +71,32 @@ Built on Ubuntu 22.04, so it runs on most current x86-64 distributions.
 
 ### Windows (untested)
 
-Each release also has `filament-manager-<version>-windows-x86_64.zip`, built and tested by GitHub's
-Windows runner. I have no Windows machine, so nobody has tried it on a real one yet: reports in the
-issues are very welcome. Unzip it anywhere and run `filament-manager.exe`. It looks for Creality Print in
-`%APPDATA%\Creality\Creality Print\<version>` and OrcaSlicer in `%APPDATA%\OrcaSlicer`. The printer list
-and Tidy use Windows' built-in OpenSSH client (`ssh.exe`) with your key in `%USERPROFILE%\.ssh`; it has no
-connection sharing, so each SSH step opens its own connection.
+Each release also has `filament-manager-<version>-windows-x86_64.zip`. Unzip it anywhere and run
+`filament-manager.exe`. Reports in the issues are very welcome, working or not.
+
+Caveats:
+
+- **Nobody has run it on a real Windows PC yet.** I have no Windows machine. GitHub's Windows runner
+  compiles it and runs the unit tests, but those don't start the window, open Creality Print's files or
+  talk to a printer. Back up your Creality Print folder yourself before the first run, rather than relying only on
+  the app's own backups.
+- **The folders are assumed, not checked.** It looks for Creality Print in
+  `%APPDATA%\Creality\Creality Print\<version>` and OrcaSlicer in `%APPDATA%\OrcaSlicer`. A portable or
+  otherwise relocated install won't be found.
+- **Close Creality Print / OrcaSlicer before editing presets.** Windows locks open files more strictly
+  than Linux, so a write can fail while the slicer has a file open. The slicer can also overwrite changes
+  when it exits.
+- **SmartScreen and antivirus warnings.** The `.exe` isn't code-signed, so Windows will say "Windows
+  protected your PC": choose *More info → Run anyway*. Check the zip against its `.sha256` file
+  (`Get-FileHash <zip>`) if you want to be sure it's the one from the release.
+- **SSH (printer list and Tidy) uses Windows' own OpenSSH client.** It's included in Windows 10 (1809 and
+  later) and 11 as the optional feature "OpenSSH Client". Your key goes in `%USERPROFILE%\.ssh`. Windows'
+  OpenSSH can't share one connection between calls, so each SSH step opens a new one. Intrusion
+  prevention on the network (e.g. UniFi IPS) is then more likely to block port 22 for a few minutes
+  during a big Tidy.
+- **No installer or Start menu entry.** `tools/install-desktop.sh` is Linux only; pin the `.exe` yourself.
+- **x86-64 only.** There is no Windows on ARM build.
+- The app's own settings, backups and inventory live in `%APPDATA%\filament-manager\`.
 
 ## Build and run
 
