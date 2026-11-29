@@ -54,6 +54,20 @@ all fits together.
   `/etc/dropbear/authorized_keys` on the printer.
 - Turn off "sync user presets" in Creality Print if you don't want presets uploaded to the cloud.
 
+## Download
+
+Get `filament-manager-<version>-linux-x86_64.tar.gz` from the
+[Releases](https://github.com/OddmarDam/filament-manager/releases) page, then:
+
+```
+tar xzf filament-manager-*-linux-x86_64.tar.gz
+cd filament-manager-*-linux-x86_64
+./filament-manager                 # run it
+tools/install-desktop.sh           # optional: menu entry and icon (keep the folder where it is)
+```
+
+Built on Ubuntu 22.04, so it runs on most current x86-64 distributions.
+
 ## Build and run
 
 ```

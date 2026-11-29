@@ -1,10 +1,14 @@
 #!/bin/sh
 # Install the menu entry and icon for the current user (KDE/GNOME launchers, taskbar).
-# Run from the repo after `cargo build --release`.
+# Run it from the unpacked release download, or from the repo after `cargo build --release`.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-BIN="$REPO/target/release/filament-manager"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+if [ -x "$REPO/filament-manager" ]; then
+  BIN="$REPO/filament-manager"            # release download
+else
+  BIN="$REPO/target/release/filament-manager"
+fi
 [ -x "$BIN" ] || { echo "build first: cargo build --release" >&2; exit 1; }
 
 install -Dm644 "$REPO/assets/filament-manager.svg" "$DATA/icons/hicolor/scalable/apps/filament-manager.svg"
