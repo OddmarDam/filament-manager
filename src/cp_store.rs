@@ -118,13 +118,12 @@ pub struct CpStore {
 
 /// Newest `Creality Print/<major.minor>` directory.
 pub fn find_root() -> Result<PathBuf> {
-    let home = directories::BaseDirs::new()
-        .ok_or_else(|| anyhow!("no home directory"))?
-        .home_dir()
-        .to_path_buf();
+    let base = directories::BaseDirs::new().ok_or_else(|| anyhow!("no home directory"))?;
+    let home = base.home_dir().to_path_buf();
     let candidates = [
         home.join(".var/app/io.github.crealityofficial.CrealityPrint/config/Creality/Creality Print"),
-        home.join(".config/Creality/Creality Print"),
+        // ~/.config on Linux, %APPDATA% (Roaming) on Windows
+        base.config_dir().join("Creality").join("Creality Print"),
     ];
     for base in candidates {
         let Ok(rd) = fs::read_dir(&base) else { continue };

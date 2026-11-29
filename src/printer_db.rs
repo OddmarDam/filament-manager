@@ -19,17 +19,16 @@ const SKIP: &[&str] = &["compatible_printers", "compatible_printers_condition", 
 
 pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String> {
     let mut c = Command::new("ssh");
-    c.args([
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=10",
-        "-o", "ControlMaster=auto",
-        "-o", "ControlPath=/tmp/fm-ssh-%C",
-        "-o", "ControlPersist=10m",
-        "-o", "LogLevel=ERROR",
-        &format!("root@{host}"),
-        cmd,
-    ]);
+    c.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR"]);
+    // Windows' OpenSSH has no connection sharing, so there every call is its own connection.
+    #[cfg(not(windows))]
+    c.args(["-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/fm-ssh-%C", "-o", "ControlPersist=10m"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up for each call
+    }
+    c.args([&format!("root@{host}"), cmd]);
     c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -1,6 +1,6 @@
 # Filament Manager for Creality K2 + CFS
 
-A Linux desktop app (Rust, egui) for keeping filament presets in order between
+A Linux desktop app (Rust, egui; an untested Windows build too) for keeping filament presets in order between
 **Creality Print** or **OrcaSlicer**, the **Creality cloud** and a **K2 / K2 Plus / K2 Pro with CFS**.
 
 Unofficial and not affiliated with Creality. It edits Creality Print preset files and, over root SSH,
@@ -49,6 +49,7 @@ all fits together.
 - Linux with Creality Print 7.x (the flatpak, or a native install using `~/.config/Creality/Creality Print`),
   and/or OrcaSlicer 2.5 (flatpak or `~/.config/OrcaSlicer`). OrcaSlicer 2.5 keeps its system presets in
   binary `.opc` bundles; the app reads the filament presets from them (see `src/orca.rs`).
+- Or Windows with Creality Print 7.x / OrcaSlicer 2.5 in `%APPDATA%` (see below: untested).
 - A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
 - For the printer list and Tidy: root access turned on in the printer's settings, and your SSH key in
   `/etc/dropbear/authorized_keys` on the printer.
@@ -68,6 +69,15 @@ tools/install-desktop.sh           # optional: menu entry and icon (keep the fol
 
 Built on Ubuntu 22.04, so it runs on most current x86-64 distributions.
 
+### Windows (untested)
+
+Each release also has `filament-manager-<version>-windows-x86_64.zip`, built and tested by GitHub's
+Windows runner. I have no Windows machine, so nobody has tried it on a real one yet: reports in the
+issues are very welcome. Unzip it anywhere and run `filament-manager.exe`. It looks for Creality Print in
+`%APPDATA%\Creality\Creality Print\<version>` and OrcaSlicer in `%APPDATA%\OrcaSlicer`. The printer list
+and Tidy use Windows' built-in OpenSSH client (`ssh.exe`) with your key in `%USERPROFILE%\.ssh`; it has no
+connection sharing, so each SSH step opens its own connection.
+
 ## Build and run
 
 ```
@@ -77,7 +87,8 @@ cargo test
 ```
 
 Enter the printer's name or IP in the Printer field and pick your printer model; both are saved in
-`~/.config/filament-manager/settings.json`. `K2_HOST` overrides the address.
+`~/.config/filament-manager/settings.json` (Windows: `%APPDATA%\filament-manager\config\settings.json`).
+`K2_HOST` overrides the address.
 
 Command line for scripted changes:
 

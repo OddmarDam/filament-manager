@@ -1,3 +1,5 @@
+// No console window behind the app on Windows.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod app;
 mod backup;
 mod new_filament;

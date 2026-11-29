@@ -1,7 +1,8 @@
 name: Build
 
-# Tests on every push and pull request. A tag like v0.1.0 also builds the Linux download
-# and attaches it to a draft release, which is published by hand after a check.
+# Tests on Linux and Windows on every push and pull request. A tag like v0.1.0 also builds the
+# Linux and Windows downloads and attaches them to a draft release, which is published by hand
+# after a check.
 on:
   push:
     branches: [main]
@@ -44,18 +45,52 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE "$NAME/"
           tar czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
-          echo "PKG=$NAME" >> "$GITHUB_ENV"
-      - name: Draft release
+      - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: linux
+          path: filament-manager-*.tar.gz*
+
+  windows:
+    # Untested by the author, who has no Windows machine: CI is the only check.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $name = "filament-manager-$env:GITHUB_REF_NAME-windows-x86_64"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item target/release/filament-manager.exe, README.md, LICENSE-MIT, LICENSE-APACHE $name
+          Copy-Item -Recurse assets $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows
+          path: filament-manager-*.zip*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          apt-get install -y --no-install-recommends gh || true
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if ! command -v gh >/dev/null; then
-            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
-            echo "deb [signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
-            apt-get update && apt-get install -y gh
-          fi
-          gh release create "$GITHUB_REF_NAME" "$PKG.tar.gz" "$PKG.tar.gz.sha256" \
+          gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Draft: notes to follow."

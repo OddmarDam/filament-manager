@@ -26,13 +26,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// OrcaSlicer's config folder: the flatpak (new and old app id) or a native install.
+/// OrcaSlicer's config folder: the flatpak (new and old app id) or a native install
+/// (`~/.config/OrcaSlicer` on Linux, `%APPDATA%\OrcaSlicer` on Windows).
 pub fn find_root() -> Result<PathBuf> {
-    let home = directories::BaseDirs::new().ok_or_else(|| anyhow!("no home directory"))?.home_dir().to_path_buf();
+    let base = directories::BaseDirs::new().ok_or_else(|| anyhow!("no home directory"))?;
+    let home = base.home_dir().to_path_buf();
     let candidates = [
         home.join(".var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer"),
         home.join(".var/app/io.github.softfever.OrcaSlicer/config/OrcaSlicer"),
-        home.join(".config/OrcaSlicer"),
+        base.config_dir().join("OrcaSlicer"),
     ];
     candidates
         .into_iter()
