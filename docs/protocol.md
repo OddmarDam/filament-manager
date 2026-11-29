@@ -29,6 +29,7 @@ Creality Print user preset ──upload──▶ Creality cloud ──download�
 | `{"method":"get","params":{"boxConfig":1}}` | `boxConfig` | `autoRefill`, `cAutoFeed`, … |
 | `{"method":"set","params":{"modifyMaterial":{boxId,id,rfid,type,vendor,name,color,minTemp,maxTemp,pressure}}}` | | Set slot `id` (0–3 = A–D) of `boxId`. `color` is `#0rrggbb` (an extra `0` after `#`). Clear a slot with empty strings and 0. |
 | | | The printer resolves the slot by **name**: a name missing from its material DB is stored with `rfid` `0` and an empty type in `same_material`, whatever `rfid` was sent. Creality Print still maps such a slot by type and colour (cube test, slot B, 2026-11-28). |
+| | | `vendor` must be a brand the material DB has. The stock list here has only `Creality` and `Generic`, with no third-party brands. Any other vendor is stored, and `boxsInfo` reads it back, but the slot is unbound the same way: `rfid` becomes `0`, and `same_material` shows `['0', '<colour>', ['T1C'], '']`. The touchscreen's brand menu still offers only Creality/Generic. Writing `Generic` back restores the slot fully. Tested on slot C while a print ran from slots B/D, which was not disturbed (2026-11-29). So a third-party spool keeps `Generic` as its vendor and has its real name in `name`. Untested: whether adding an entry with that brand to `material_database.json` (see below) makes the vendor stick. |
 | `{"method":"set","params":{"refreshBox":{boxId,materialId}}}` | | Re-read the RFID |
 
 The printer also pushes a large status object about once a second; ignore what you didn't ask for.
