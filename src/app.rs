@@ -213,6 +213,15 @@ fn swatch(ui: &mut egui::Ui, c: Option<Color32>) {
     }
 }
 
+/// Round colour dot (squares looked like checkboxes).
+fn dot(ui: &mut egui::Ui, c: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+    if let Some(c) = c {
+        ui.painter().circle_filled(rect.center(), 7.0, c);
+    }
+    ui.painter().circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.5, Color32::from_gray(150)));
+}
+
 fn sev_color(s: Severity) -> Color32 {
     match s {
         Severity::Stale => Color32::from_rgb(0xd9, 0x53, 0x4f),
@@ -235,9 +244,7 @@ impl eframe::App for App {
         }
 
         egui::Panel::top("top").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Filament Manager");
-                ui.separator();
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Printer");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.host).hint_text("name or IP").desired_width(140.0));
                 if r.lost_focus() && self.host != self.settings.host {
@@ -300,7 +307,7 @@ impl eframe::App for App {
 
         let mut open_editor: Option<Slot> = None;
         let busy = self.write_rx.is_some() || self.editor.is_some();
-        egui::Panel::left("cfs").resizable(false).default_size(250.0).show(ui, |ui| {
+        egui::Panel::left("cfs").resizable(true).default_size(270.0).show(ui, |ui| {
             ui.heading("CFS");
             let Some(snap) = self.data.as_ref().and_then(|d| d.printer.as_ref()) else {
                 ui.label("printer not loaded");
@@ -309,19 +316,7 @@ impl eframe::App for App {
             for s in &snap.slots {
                 ui.horizontal(|ui| {
                     ui.monospace(s.label());
-                    swatch(ui, if s.loaded { hex_color(&s.color) } else { None });
-                    if s.loaded {
-                        ui.vertical(|ui| {
-                            ui.label(if s.name.is_empty() { "(unknown)" } else { &s.name });
-                            ui.small(format!("{} · {:.0}–{:.0} °C", s.material_type, s.min_temp, s.max_temp));
-                            let loc = crate::ui_extra::slot_location(s);
-                            if let Some(sp) = self.inventory.spools.iter().find(|x| !x.empty && x.location == loc) {
-                                ui.small(format!("spool #{} · {:.0} g left", sp.id, sp.remaining_g));
-                            }
-                        });
-                    } else {
-                        ui.weak("empty");
-                    }
+                    dot(ui, if s.loaded { hex_color(&s.color) } else { None });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = ui.add_enabled(s.loaded && !busy, egui::Button::new("Edit").small());
                         let b = if s.loaded {
@@ -332,6 +327,20 @@ impl eframe::App for App {
                         if b.clicked() {
                             open_editor = Some(s.clone());
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if s.loaded {
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(if s.name.is_empty() { "(unknown)" } else { &s.name }).truncate());
+                            ui.small(format!("{} · {:.0}–{:.0} °C", s.material_type, s.min_temp, s.max_temp));
+                            let loc = crate::ui_extra::slot_location(s);
+                            if let Some(sp) = self.inventory.spools.iter().find(|x| !x.empty && x.location == loc) {
+                                ui.small(format!("spool #{} · {:.0} g left", sp.id, sp.remaining_g));
+                            }
+                        });
+                    } else {
+                        ui.weak("empty");
+                    }
+                        });
                     });
                 });
                 ui.add_space(4.0);

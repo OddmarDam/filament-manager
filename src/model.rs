@@ -80,6 +80,12 @@ pub struct Inputs<'a> {
     pub nozzle: &'a str,
 }
 
+/// "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle" and "Anycubic PLA Basic" are the same filament.
+/// Only a trailing "@<printer> nozzle" may differ ("… - Copy(1)" after it does not count).
+pub fn same_name(preset: &str, other: &str) -> bool {
+    preset == other || preset.strip_prefix(other).is_some_and(|rest| rest.starts_with(" @") && rest.ends_with(" nozzle"))
+}
+
 pub fn nozzle_of(name: &str) -> Option<String> {
     // "... @Creality K2 Pro 0.4 nozzle"
     let i = name.rfind(" nozzle")?;
@@ -120,7 +126,14 @@ pub fn build(inp: &Inputs) -> Vec<Row> {
 
     if let Some(snap) = inp.printer {
         for (i, m) in snap.materials.iter().enumerate() {
-            let Some(cid) = m.cloud_id() else { continue };
+            let Some(cid) = m.cloud_id() else {
+                // Entries without a cloud path (added locally, or cleaned): match a local preset by
+                // name, with or without the "@printer" part. Creality's own entries match nothing.
+                if let Some(r) = rows.iter_mut().find(|r| r.local.is_some() && same_name(&r.name, &m.name)) {
+                    r.printer.push(i);
+                }
+                continue;
+            };
             if let Some(r) = rows.iter_mut().find(|r| r.cloud_id.as_deref() == Some(&cid)) {
                 r.printer.push(i);
                 if r.name.starts_with("(cloud ") {
@@ -141,8 +154,8 @@ pub fn build(inp: &Inputs) -> Vec<Row> {
             // Prefer a row that is also on the printer; names are not unique.
             let idx = rows
                 .iter()
-                .position(|r| r.name == s.name && !r.printer.is_empty())
-                .or_else(|| rows.iter().position(|r| r.name == s.name));
+                .position(|r| same_name(&r.name, &s.name) && !r.printer.is_empty())
+                .or_else(|| rows.iter().position(|r| same_name(&r.name, &s.name)));
             if let Some(i) = idx {
                 rows[i].slots.push(s.label());
             }
@@ -241,6 +254,37 @@ mod tests {
 
         // Cloud presets the fixture has no local file for.
         assert!(rows.iter().any(|r| r.issues.contains(&Issue::CloudOnly)));
+    }
+
+    #[test]
+    fn matches_cleaned_printer_entries_by_name() {
+        let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
+        let (slots, humidity) = crate::printer::parse_boxes(&fx("printer/boxsInfo.json"));
+        let mut materials = crate::printer::parse_materials(&fx("printer/retMaterials.json"));
+        for m in materials.iter_mut() {
+            m.user_material = None; // as after the cleanup
+        }
+        materials.push(PrinterMaterial { name: "Anycubic PLA Basic".into(), ..materials[0].clone() });
+        let mut slots = slots;
+        slots[1].name = "Anycubic PLA Basic".into();
+        let snap = PrinterSnapshot { materials, slots, humidity, auto_refill: None, print_state: None };
+        let rows = build(&Inputs { store: &store, cloud: None, printer: Some(&snap), nozzle: "0.4" });
+        let get = |n: &str| rows.iter().find(|r| r.name == n).unwrap();
+        assert_eq!(get("Elegoo PLA").printer.len(), 2);
+        assert_eq!(get("Elegoo PLA").slots, vec!["1C"]);
+        let any = get("Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle");
+        assert_eq!(any.printer.len(), 1);
+        assert_eq!(any.slots, vec!["1B"]);
+        // Creality's own entries are not attached to anything.
+        assert!(rows.iter().all(|r| r.printer.iter().all(|&i| !snap.materials[i].name.starts_with("Hyper PLA") || r.name.starts_with("Hyper PLA"))));
+    }
+
+    #[test]
+    fn same_name_rules() {
+        assert!(same_name("Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic"));
+        assert!(same_name("Elegoo PLA", "Elegoo PLA"));
+        assert!(!same_name("Generic PLA @Creality K2 Pro 0.4 nozzle - Copy(1)", "Generic PLA"));
+        assert!(!same_name("Elegoo PLA", "Elegoo"));
     }
 
     #[test]

@@ -178,7 +178,9 @@ impl Wizard {
             self.results = spoolman::search_idx(&db.items, &self.query, 300);
         }
         let mut pick = None;
-        egui::ScrollArea::vertical().id_salt("hits").max_height(180.0).show(ui, |ui| {
+        // Fill the window while searching; give most of it to the form once a filament is picked.
+        let h = if self.draft.is_some() { (ui.available_height() * 0.3).max(120.0) } else { ui.available_height() };
+        egui::ScrollArea::vertical().id_salt("hits").max_height(h).auto_shrink([false, true]).show(ui, |ui| {
             if self.results.is_empty() && !self.query.trim().is_empty() {
                 ui.weak("No matches. Try fewer words, or use \"From scratch\" / \"From a profile file\" for brands SpoolmanDB doesn't have.");
             }
