@@ -1,4 +1,4 @@
-//! Calibration helper: guides through Creality Print's built-in calibration prints in a sensible
+//! Calibration helper: guides through the slicer's built-in calibration prints (Creality Print or OrcaSlicer) in a sensible
 //! order, asks for what you read off the print, works out the new setting and saves it.
 //!
 //! The tests themselves come from Creality Print (Calibration menu, OrcaSlicer lineage):

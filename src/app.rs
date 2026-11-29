@@ -57,6 +57,8 @@ pub enum Job {
     Calibrate(String),
     Save(crate::calibrate::Save),
     Tidy(TidyRequest),
+    /// Copy a user preset to the other slicer.
+    Copy(String),
 }
 
 /// State of the slot editor window.
@@ -132,9 +134,10 @@ impl App {
     fn refresh(&mut self) {
         let (tx, rx) = channel();
         let host = self.host.clone();
-        let use_cloud = self.settings.compare_cloud;
+        let slicer = self.settings.slicer;
+        let use_cloud = self.settings.compare_cloud && slicer == cp_store::Slicer::CrealityPrint;
         std::thread::spawn(move || {
-            let store = cp_store::find_root().and_then(|r| CpStore::load(&r));
+            let store = slicer.load();
             let login = store.as_ref().ok().and_then(|s| s.login.clone()).filter(|_| use_cloud);
             let cloud_h = login.map(|l| std::thread::spawn(move || cloud::list(&l)));
             let printer = if host.trim().is_empty() {
@@ -156,7 +159,7 @@ impl App {
         let store = match res.store {
             Ok(s) => s,
             Err(e) => {
-                self.errors.push(format!("Creality Print config: {e:#}"));
+                self.errors.push(format!("{} config: {e:#}", self.settings.slicer.name()));
                 return;
             }
         };
@@ -167,7 +170,7 @@ impl App {
                 None
             }
             None => {
-                if self.settings.compare_cloud {
+                if self.settings.compare_cloud && self.settings.slicer == cp_store::Slicer::CrealityPrint {
                     self.errors.push("Cloud: not logged in to Creality Print".into());
                 }
                 None
@@ -249,6 +252,19 @@ impl eframe::App for App {
 
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.label("Slicer");
+                let mut sl = self.settings.slicer;
+                egui::ComboBox::from_id_salt("slicer").selected_text(sl.name()).width(110.0).show_ui(ui, |ui| {
+                    for x in [cp_store::Slicer::CrealityPrint, cp_store::Slicer::Orca] {
+                        ui.selectable_value(&mut sl, x, x.name());
+                    }
+                });
+                if sl != self.settings.slicer && !loading {
+                    self.settings.slicer = sl;
+                    self.settings.save();
+                    self.notice = None;
+                    self.refresh();
+                }
                 ui.label("Printer");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.host).hint_text("name or IP").desired_width(140.0));
                 if r.lost_focus() && self.host != self.settings.host {
@@ -268,7 +284,7 @@ impl eframe::App for App {
                     self.settings.save();
                     self.refresh();
                 }
-                if ui.checkbox(&mut self.settings.compare_cloud, "Cloud").on_hover_text("Also compare with your Creality cloud presets (unofficial API, uses Creality Print's login)").changed() {
+                if self.settings.slicer == cp_store::Slicer::CrealityPrint && ui.checkbox(&mut self.settings.compare_cloud, "Cloud").on_hover_text("Also compare with your Creality cloud presets (unofficial API, uses Creality Print's login)").changed() {
                     self.settings.save();
                     self.refresh();
                 }
@@ -278,11 +294,11 @@ impl eframe::App for App {
                 if loading {
                     ui.spinner();
                 }
-                if ui.add_enabled(self.wizard.is_none(), egui::Button::new("＋ New filament")).on_hover_text("Create a Creality Print preset from SpoolmanDB").clicked() {
+                if ui.add_enabled(self.wizard.is_none(), egui::Button::new("＋ New filament")).on_hover_text(format!("Create a {} preset from SpoolmanDB", self.settings.slicer.name())).clicked() {
                     self.notice = None;
                     self.wizard = Some(Wizard::new());
                 }
-                if ui.add_enabled(self.calib.is_none(), egui::Button::new("Calibrate…")).on_hover_text("Step-by-step filament calibration with Creality Print's test prints").clicked() {
+                if ui.add_enabled(self.calib.is_none(), egui::Button::new("Calibrate…")).on_hover_text(format!("Step-by-step filament calibration with {}'s test prints", self.settings.slicer.name())).clicked() {
                     let first = self
                         .data
                         .as_ref()
@@ -501,7 +517,7 @@ impl App {
 
         if let Some(li) = r.local {
             let p = &d.store.user[li];
-            ui.strong("Creality Print preset");
+            ui.strong(format!("{} preset", d.store.slicer.name()));
             ui.label(match p.origin {
                 Origin::User => format!("inherits: {}", p.inherits().unwrap_or("–")),
                 Origin::UserBase => "custom vendor preset (no parent, full settings)".into(),
@@ -529,6 +545,17 @@ impl App {
                 if ui.add_enabled(!busy, egui::Button::new("Calibrate…")).clicked() {
                     job = Some(Job::Calibrate(p.name.clone()));
                 }
+                let other = d.store.slicer.other().name();
+                if ui
+                    .add_enabled(!busy, egui::Button::new(format!("Copy to {other}")))
+                    .on_hover_text(format!(
+                        "Make the same filament in {other}, on top of {other}'s own preset for this material and printer. \
+                         Replaces an existing copy there (backed up first)."
+                    ))
+                    .clicked()
+                {
+                    job = Some(Job::Copy(p.name.clone()));
+                }
                 if !confirming && ui.add_enabled(!busy, egui::Button::new("Delete preset…")).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
                 }
@@ -540,7 +567,7 @@ impl App {
                 let printer_id = egui::Id::NULL.with(("confirm-delete-printer", &p.name));
                 let mut also = ui.ctx().data(|m| m.get_temp::<bool>(printer_id)).unwrap_or(!r.printer.is_empty());
                 ui.group(|ui| {
-                    ui.label(format!("Delete \"{}\" from Creality Print? The files are backed up first.", p.name));
+                    ui.label(format!("Delete \"{}\" from {}? The files are backed up first.", p.name, d.store.slicer.name()));
                     if !r.printer.is_empty() && ui.checkbox(&mut also, "Also remove it from the printer's list").changed() {
                         ui.ctx().data_mut(|m| m.insert_temp(printer_id, also));
                     }
@@ -910,15 +937,16 @@ impl App {
         let Some(req) = req else { return };
         w.working = true;
         let root = d.store.root.clone();
+        let slicer = d.store.slicer;
         let host = self.host.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let run = || -> anyhow::Result<String> {
-                let store = CpStore::load(&root)?;
+                let store = CpStore::open(slicer, &root)?;
                 let path = crate::new_filament::write(&store, &req.draft, req.overwrite)?;
                 let mut msg = format!("Created preset \"{}\" ({}).", req.draft.name.trim(), path.display());
                 if req.to_printer {
-                    let store = CpStore::load(&root)?;
+                    let store = CpStore::open(slicer, &root)?;
                     match crate::printer_db::add_filament(&host, &store, req.draft.name.trim(), req.draft.name.trim(), &req.draft.color) {
                         Ok(m) => msg += &format!(" {m}"),
                         Err(e) => msg += &format!(" Printer list NOT updated: {e:#}"),
@@ -945,11 +973,13 @@ impl App {
             return;
         }
         let root = d.store.root.clone();
+        let slicer = d.store.slicer;
+        let machine = self.machine();
         let host = self.host.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let run = || -> anyhow::Result<String> {
-                let store = CpStore::load(&root)?;
+                let store = CpStore::open(slicer, &root)?;
                 match job {
                     Job::Push(name) => {
                         let p = store.find(&name).ok_or_else(|| anyhow::anyhow!("no preset {name}"))?;
@@ -964,7 +994,7 @@ impl App {
                         let b = crate::new_filament::set_values(&store, &save.name, &kv)?;
                         let mut msg = format!("Saved {} value(s) in \"{}\" (backup in {}).", kv.len(), save.name, b.display());
                         if save.push {
-                            let store = CpStore::load(&root)?;
+                            let store = CpStore::open(slicer, &root)?;
                             let p = store.find(&save.name).ok_or_else(|| anyhow::anyhow!("no preset {}", save.name))?;
                             let color = cp_store::first_str(store.resolve(p).get("default_filament_colour"))
                                 .filter(|c| c.len() == 7)
@@ -977,6 +1007,18 @@ impl App {
                         Ok(msg)
                     }
                     Job::Tidy(t) => crate::printer_tidy::apply(&host, &t.plan, t.files, t.logs),
+                    Job::Copy(name) => {
+                        let to = slicer.other().load()?;
+                        let existed = to.user.iter().any(|p| p.name == name);
+                        let (path, parent) = crate::new_filament::copy_to(&store, &to, &name, &machine, true)?;
+                        Ok(format!(
+                            "{} \"{name}\" in {} on top of \"{parent}\" ({}). It shows after {} restarts.",
+                            if existed { "Replaced" } else { "Created" },
+                            to.slicer.name(),
+                            path.display(),
+                            to.slicer.name()
+                        ))
+                    }
                     Job::Delete { name, printer } => {
                         let b = crate::new_filament::delete(&store, &name)?;
                         let mut msg = format!("Deleted preset \"{name}\" (backup in {}).", b.display());
@@ -1127,7 +1169,7 @@ impl App {
         let spool = crate::inventory::Inventory::load().ok().and_then(|i| i.spools.into_iter().find(|s| s.id == id));
         let Some(spool) = spool else { return fail(self, format!("spool {id} not found")) };
         let Some(preset) = d.store.find(&spool.preset) else {
-            return fail(self, format!("spool {id}: preset \"{}\" not found in Creality Print", spool.preset));
+            return fail(self, format!("spool {id}: preset \"{}\" not found in {}", spool.preset, d.store.slicer.name()));
         };
         let w = match slot_edit::from_preset(&d.store, preset, snap, &slot, &spool.color) {
             Ok((w, _)) => w,

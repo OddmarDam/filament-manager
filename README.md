@@ -1,7 +1,7 @@
 # Filament Manager for Creality K2 + CFS
 
 A Linux desktop app (Rust, egui) for keeping filament presets in order between
-**Creality Print**, the **Creality cloud** and a **K2 / K2 Plus / K2 Pro with CFS**.
+**Creality Print** or **OrcaSlicer**, the **Creality cloud** and a **K2 / K2 Plus / K2 Pro with CFS**.
 
 Unofficial and not affiliated with Creality. It edits Creality Print preset files and, over root SSH,
 the printer's own material list. It makes a backup before every change, but use it at your own risk.
@@ -31,6 +31,9 @@ all fits together.
   pressure advance, max volumetric speed, and optionally temperature and retraction), tells you what
   to read off each print, works out the new value and saves it to the preset. Keeps a log per filament.
 - **Edit values** (flow, pressure advance, temperatures, ...) by hand; optionally updates the printer too.
+- **OrcaSlicer**: pick the slicer in the top bar; everything above works the same with OrcaSlicer's presets.
+  "Copy to OrcaSlicer" / "Copy to Creality Print" makes the same filament in the other slicer, on top of
+  that slicer's own preset for the material and printer, so a filament calibrated once works in both.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
@@ -43,7 +46,9 @@ all fits together.
 
 ## Requirements
 
-- Linux with Creality Print 7.x (the flatpak, or a native install using `~/.config/Creality/Creality Print`).
+- Linux with Creality Print 7.x (the flatpak, or a native install using `~/.config/Creality/Creality Print`),
+  and/or OrcaSlicer 2.5 (flatpak or `~/.config/OrcaSlicer`). OrcaSlicer 2.5 keeps its system presets in
+  binary `.opc` bundles; the app reads the filament presets from them (see `src/orca.rs`).
 - A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
 - For the printer list and Tidy: root access turned on in the printer's settings, and your SSH key in
   `/etc/dropbear/authorized_keys` on the printer.

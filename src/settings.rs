@@ -13,6 +13,9 @@ pub struct Settings {
     /// Also list the user's Creality cloud presets (unofficial API, uses Creality Print's login).
     #[serde(default)]
     pub compare_cloud: bool,
+    /// Which slicer's presets to manage.
+    #[serde(default)]
+    pub slicer: crate::cp_store::Slicer,
 }
 
 fn path() -> Option<std::path::PathBuf> {

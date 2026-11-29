@@ -5,6 +5,7 @@ mod printer_db;
 mod wizard;
 mod import;
 mod calibrate;
+mod orca;
 mod inventory;
 mod printer_tidy;
 mod ui_extra;
@@ -20,12 +21,23 @@ mod spoolman;
 
 /// Small command line for scripted changes; with no arguments the window opens.
 ///   filament-manager push   "<preset>"            add/update it on the printer's list
-///   filament-manager delete "<preset>" [--printer] delete the Creality Print preset (backup first)
+///   filament-manager delete "<preset>" [--printer] delete the slicer preset (backup first)
 ///   filament-manager set    "<preset>" key=value… set single values in a user preset
+/// They work on the slicer chosen in the app; add --orca or --creality to pick one.
 fn cli(args: &[String]) -> anyhow::Result<()> {
-    let host = settings::Settings::load().host;
+    let settings = settings::Settings::load();
+    let host = settings.host;
     anyhow::ensure!(!host.is_empty(), "no printer address: set it in the app or with K2_HOST");
-    let store = cp_store::CpStore::load(&cp_store::find_root()?)?;
+    let slicer = if args.iter().any(|a| a == "--orca") {
+        cp_store::Slicer::Orca
+    } else if args.iter().any(|a| a == "--creality") {
+        cp_store::Slicer::CrealityPrint
+    } else {
+        settings.slicer
+    };
+    let args: Vec<String> = args.iter().filter(|a| *a != "--orca" && *a != "--creality").cloned().collect();
+    let args = &args[..];
+    let store = slicer.load()?;
     let name = args.get(1).ok_or_else(|| anyhow::anyhow!("missing preset name"))?;
     match args[0].as_str() {
         "push" => {

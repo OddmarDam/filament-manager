@@ -1,4 +1,4 @@
-//! Build a Creality Print user preset from a SpoolmanDB entry and write it.
+//! Build a slicer user preset (Creality Print or OrcaSlicer) from a SpoolmanDB entry and write it.
 //!
 //! The preset inherits from a K2 system preset (like `Elegoo PLA.json` does), so it only
 //! stores what differs; K2-specific g-code, fans and speeds stay with Creality's parent.
@@ -61,7 +61,7 @@ pub fn parents_for<'a>(store: &'a CpStore, material: &str, printer: &str) -> Vec
 
 pub fn from_spoolman(store: &CpStore, db: &[Filament], f: &Filament, printer: &str) -> Result<Draft> {
     let parent = pick_parent(store, &f.material, printer)
-        .ok_or_else(|| anyhow!("Creality Print has no {} preset for {printer} to build on", f.material))?;
+        .ok_or_else(|| anyhow!("{} has no {} preset for {printer} to build on", store.slicer.name(), f.material))?;
     let eff = store.resolve(parent);
     let nozzle = f.extruder_temp.or_else(|| num(&eff, "nozzle_temperature")).unwrap_or(210.0);
     let (lo, hi) = match f.extruder_temp_range {
@@ -98,7 +98,7 @@ pub fn from_spoolman(store: &CpStore, db: &[Filament], f: &Filament, printer: &s
 /// A blank draft on top of a parent preset: the parent's values, the user's name and vendor.
 pub fn manual(store: &CpStore, vendor: &str, material: &str, printer: &str) -> Result<Draft> {
     let parent = pick_parent(store, material, printer)
-        .ok_or_else(|| anyhow!("Creality Print has no {material} preset for {printer} to build on"))?;
+        .ok_or_else(|| anyhow!("{} has no {material} preset for {printer} to build on", store.slicer.name()))?;
     let eff = store.resolve(parent);
     let nozzle = num(&eff, "nozzle_temperature").unwrap_or(210.0);
     Ok(Draft {
@@ -198,7 +198,7 @@ pub fn validate(store: &CpStore, d: &Draft) -> Result<()> {
         return Err(anyhow!("the name can't contain / or \\"));
     }
     if store.system.contains_key(name) {
-        return Err(anyhow!("a Creality system preset already has that name"));
+        return Err(anyhow!("a {} system preset already has that name", store.slicer.name()));
     }
     if !(150.0..=350.0).contains(&d.nozzle) || !(150.0..=350.0).contains(&d.first_layer) {
         return Err(anyhow!("nozzle temperature looks wrong"));
@@ -224,8 +224,8 @@ pub fn validate(store: &CpStore, d: &Draft) -> Result<()> {
     Ok(())
 }
 
-/// Is Creality Print running? It rewrites its presets on exit, so we never write while it runs.
-pub fn creality_print_running() -> bool {
+/// Is this slicer running? (It only shows presets written meanwhile after a restart.)
+pub fn slicer_running(slicer: crate::cp_store::Slicer) -> bool {
     let me = std::process::id().to_string();
     let Ok(rd) = std::fs::read_dir("/proc") else { return false };
     rd.flatten().any(|e| {
@@ -235,7 +235,16 @@ pub fn creality_print_running() -> bool {
             && std::fs::read(e.path().join("cmdline"))
                 .map(|c| {
                     let c = String::from_utf8_lossy(&c);
-                    c.starts_with("/app/CrealityPrint") || c.contains("/CrealityPrint\0") || c.contains("bin/CrealityPrint")
+                    let exe = c.split('\0').next().unwrap_or("");
+                    match slicer {
+                        crate::cp_store::Slicer::CrealityPrint => {
+                            c.starts_with("/app/CrealityPrint") || c.contains("/CrealityPrint\0") || c.contains("bin/CrealityPrint")
+                        }
+                        crate::cp_store::Slicer::Orca => {
+                            let base = exe.rsplit('/').next().unwrap_or("");
+                            base.eq_ignore_ascii_case("orca-slicer") || base.eq_ignore_ascii_case("OrcaSlicer")
+                        }
+                    }
                 })
                 .unwrap_or(false)
     })
@@ -244,20 +253,24 @@ pub fn creality_print_running() -> bool {
 /// Write `<name>.json` + `.info` into the user's filament folder. Returns the JSON path.
 pub fn write(store: &CpStore, d: &Draft, overwrite: bool) -> Result<PathBuf> {
     validate(store, d)?;
-    // With "sync user presets" off, Creality Print only writes a preset when you save it there,
-    // so writing a new file while it runs is safe; it shows up after Creality Print restarts.
+    // With "sync user presets" off, the slicer only writes a preset when you save it there,
+    // so writing a new file while it runs is safe; it shows up after the slicer restarts.
+    let name = d.name.trim();
+    let (j, base_id) = preset_json(store, &Draft { name: name.to_string(), ..d.clone() })?;
+    write_file(store, name, j, &base_id, overwrite)
+}
+
+fn write_file(store: &CpStore, name: &str, j: Json, base_id: &str, overwrite: bool) -> Result<PathBuf> {
     let uid = store.user_id.clone().unwrap_or_else(|| "default".into());
     let dir = store.root.join("user").join(&uid).join("filament");
     std::fs::create_dir_all(&dir)?;
-    let name = d.name.trim();
     let path = dir.join(format!("{name}.json"));
     if path.exists() {
         if !overwrite {
-            return Err(anyhow!("a preset called \"{name}\" already exists"));
+            return Err(anyhow!("a preset called \"{name}\" already exists in {}", store.slicer.name()));
         }
         crate::backup::copy_files(&[path.clone(), path.with_extension("info")], "preset-overwrite")?;
     }
-    let (j, base_id) = preset_json(store, &Draft { name: name.to_string(), ..d.clone() })?;
     std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(j))?)?;
     let info = format!(
         "sync_info = \nuser_id = {}\nsetting_id = \nbase_id = {}\nupdated_time = {}\n",
@@ -267,6 +280,120 @@ pub fn write(store: &CpStore, d: &Draft, overwrite: bool) -> Result<PathBuf> {
     );
     std::fs::write(path.with_extension("info"), info)?;
     Ok(path)
+}
+
+/// Filament settings always carried over when copying a preset to the other slicer
+/// (taken from the effective values, so calibrated values come along even if inherited).
+const COPY_KEYS: &[&str] = &[
+    "filament_vendor",
+    "default_filament_colour",
+    "filament_density",
+    "filament_cost",
+    "filament_diameter",
+    "filament_notes",
+    "filament_flow_ratio",
+    "pressure_advance",
+    "enable_pressure_advance",
+    "filament_max_volumetric_speed",
+    "filament_retraction_length",
+    "nozzle_temperature",
+    "nozzle_temperature_initial_layer",
+    "nozzle_temperature_range_low",
+    "nozzle_temperature_range_high",
+    "hot_plate_temp",
+    "hot_plate_temp_initial_layer",
+    "textured_plate_temp",
+    "textured_plate_temp_initial_layer",
+    "cool_plate_temp",
+    "cool_plate_temp_initial_layer",
+    "eng_plate_temp",
+    "eng_plate_temp_initial_layer",
+    "fan_min_speed",
+    "fan_max_speed",
+    "overhang_fan_speed",
+];
+
+/// Keys never copied: identity, linkage and printer-specific lists.
+const NO_COPY: &[&str] = &[
+    "name", "inherits", "from", "version", "filament_settings_id", "base_id", "setting_id", "filament_id",
+    "is_custom_defined", "compatible_printers", "compatible_printers_condition", "compatible_prints",
+    "instantiation", "filament_type",
+];
+
+/// What copying `name` from one slicer to the other would write: (parent, preset JSON, base id).
+pub fn copy_plan(from: &CpStore, to: &CpStore, name: &str, printer: &str) -> Result<(String, Json, String)> {
+    let src = from.user.iter().find(|p| p.name == name).ok_or_else(|| anyhow!("no user preset called \"{name}\""))?;
+    let eff = from.resolve(src);
+    let material = first_str(eff.get("filament_type")).ok_or_else(|| anyhow!("\"{name}\" has no filament type"))?;
+    // Same parent if the other slicer has it (and it fits this printer), else its own preset for the material.
+    let parent = src
+        .inherits()
+        .and_then(|n| to.system.get(n))
+        .filter(|p| p.compatible_printers().iter().any(|c| c == printer))
+        .or_else(|| pick_parent(to, &material, printer))
+        .ok_or_else(|| anyhow!("{} has no {material} preset for {printer} to build on", to.slicer.name()))?;
+    let base = to.resolve(parent);
+    let mut keys: Vec<String> = COPY_KEYS.iter().map(|k| k.to_string()).collect();
+    if src.origin == crate::cp_store::Origin::User {
+        // Everything this preset changes from its own parent comes along too.
+        keys.extend(src.raw.keys().filter(|k| !NO_COPY.contains(&k.as_str())).cloned());
+    }
+    let mut out = Json::new();
+    for k in keys {
+        if out.contains_key(&k) {
+            continue;
+        }
+        // Orca's system presets carry exact types (list or single value); Creality Print accepts both.
+        let like = if to.slicer == crate::cp_store::Slicer::Orca { base.get(&k) } else { None };
+        let Some(v) = eff.get(&k).map(|v| reshape(v, like)) else { continue };
+        let same = base.get(&k).is_some_and(|b| reshape(b, Some(&v)) == v);
+        let empty = match &v {
+            Value::Array(a) => a.iter().all(|x| x.as_str().is_some_and(|s| s.is_empty() || s == "nil")),
+            Value::String(s) => s.is_empty() || s == "nil",
+            _ => false,
+        };
+        if !empty && !same {
+            out.insert(k, v);
+        }
+    }
+    let base_id = parent.raw.get("setting_id").and_then(Value::as_str).unwrap_or("").to_string();
+    if !base_id.is_empty() {
+        out.insert("base_id".into(), json!(base_id));
+    }
+    out.insert("filament_settings_id".into(), json!([name]));
+    out.insert("from".into(), json!("User"));
+    out.insert("inherits".into(), json!(parent.name));
+    out.insert("name".into(), json!(name));
+    if let Some(v) = parent.raw.get("version") {
+        out.insert("version".into(), v.clone());
+    }
+    Ok((parent.name.clone(), out, base_id))
+}
+
+/// A value in the shape the other slicer uses for that key: a list of strings or one string.
+/// Creality Print writes an empty list as the string `""` (with the quotes).
+fn reshape(v: &Value, like: Option<&Value>) -> Value {
+    let items: Vec<String> = match v {
+        Value::Array(a) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect(),
+        Value::String(s) if s == "\"\"" => vec![String::new()],
+        Value::String(s) => vec![s.clone()],
+        other => vec![other.to_string()],
+    };
+    match like {
+        Some(Value::String(_)) => Value::String(items.into_iter().next().unwrap_or_default()),
+        Some(Value::Array(_)) => json!(items),
+        _ => match v {
+            Value::String(s) if s == "\"\"" => json!(""),
+            _ => v.clone(),
+        },
+    }
+}
+
+/// Copy a user preset to the other slicer, on top of that slicer's matching parent preset.
+pub fn copy_to(from: &CpStore, to: &CpStore, name: &str, printer: &str, overwrite: bool) -> Result<(PathBuf, String)> {
+    let (parent, j, base_id) = copy_plan(from, to, name, printer)?;
+    let path = write_file(to, name, j, &base_id, overwrite)?;
+    Ok((path, parent))
 }
 
 #[cfg(test)]
@@ -355,4 +482,50 @@ pub fn set_values(store: &CpStore, name: &str, values: &[(&str, &str)]) -> Resul
     }
     std::fs::write(&path, serde_json::to_string_pretty(&j)?)?;
     Ok(bdir)
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use crate::cp_store::Slicer;
+    use std::path::Path;
+
+    #[test]
+    fn reshape_matches_target() {
+        assert_eq!(reshape(&json!("0"), Some(&json!(["1"]))), json!(["0"]));
+        assert_eq!(reshape(&json!(["0.9"]), Some(&json!("1"))), json!("0.9"));
+        assert_eq!(reshape(&json!("\"\""), Some(&json!([""]))), json!([""]));
+        assert_eq!(reshape(&json!(["x"]), None), json!(["x"]));
+    }
+
+    #[test]
+    fn copy_keeps_overrides_and_parent() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");
+        let mut from = CpStore::load(&root).unwrap();
+        from.slicer = Slicer::Orca;
+        let to = CpStore::load(&root).unwrap();
+        let p = from.user.iter().find(|p| p.name == "Elegoo PLA").unwrap();
+        let printer = from.system.get(p.inherits().unwrap()).unwrap().compatible_printers()[0].clone();
+        let (parent, j, _) = copy_plan(&from, &to, "Elegoo PLA", &printer).unwrap();
+        assert_eq!(parent, p.inherits().unwrap());
+        assert_eq!(j["inherits"], json!(parent));
+        assert_eq!(j["hot_plate_temp"], p.raw["hot_plate_temp"]);
+        assert!(j.get("compatible_printers").is_none());
+        // Inherited values equal to the parent's are not repeated.
+        assert!(j.get("nozzle_temperature").is_none());
+    }
+
+    /// Dry run against both slicers installed on this machine: prints what each copy would write.
+    #[test]
+    #[ignore]
+    fn copy_plan_dry_run() {
+        let cp = Slicer::CrealityPrint.load().unwrap();
+        let orca = Slicer::Orca.load().unwrap();
+        for p in &cp.user {
+            match copy_plan(&cp, &orca, &p.name, "Creality K2 Pro 0.4 nozzle") {
+                Ok((parent, j, _)) => println!("{} -> {parent}\n{}\n", p.name, serde_json::to_string_pretty(&Value::Object(j)).unwrap()),
+                Err(e) => println!("{}: {e:#}\n", p.name),
+            }
+        }
+    }
 }

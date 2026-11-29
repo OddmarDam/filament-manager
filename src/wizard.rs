@@ -49,6 +49,7 @@ pub struct Wizard {
     pub error: Option<String>,
     pub working: bool,
     cp_running: bool,
+    slicer: crate::cp_store::Slicer,
     cp_checked: Instant,
 }
 
@@ -73,7 +74,8 @@ impl Wizard {
             overwrite: false,
             error: None,
             working: false,
-            cp_running: new_filament::creality_print_running(),
+            cp_running: false,
+            slicer: Default::default(),
             cp_checked: Instant::now(),
         };
         w.load(false);
@@ -103,7 +105,7 @@ impl Wizard {
             }
         }
         if self.cp_checked.elapsed() > Duration::from_secs(1) {
-            self.cp_running = new_filament::creality_print_running();
+            self.cp_running = new_filament::slicer_running(self.slicer);
             self.cp_checked = Instant::now();
         }
     }
@@ -125,6 +127,7 @@ impl Wizard {
     /// Returns a request to create the preset when the user clicks Create.
     /// Draws the window's contents; the caller puts it in its own OS window.
     pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) -> Option<Create> {
+        self.slicer = store.slicer;
         self.poll();
         ui.ctx().request_repaint_after(if self.loading.is_some() || self.working { Duration::from_millis(100) } else { Duration::from_secs(1) });
         let create;
@@ -211,7 +214,7 @@ impl Wizard {
     }
 
     fn manual_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
-        ui.label("For brands SpoolmanDB doesn't have. Starts from Creality's preset for the material; you fill in the rest.");
+        ui.label("For brands SpoolmanDB doesn't have. Starts from the slicer's own preset for the material; you fill in the rest.");
         let mut start = false;
         ui.horizontal(|ui| {
             ui.label("Brand");
@@ -344,8 +347,11 @@ impl Wizard {
         if self.cp_running {
             ui.colored_label(
                 AMBER,
-                "Creality Print is running: that's fine, but it only shows the new preset after a restart. \
-                 If you replace a preset, don't save that preset in Creality Print before restarting it.",
+                format!(
+                    "{0} is running: that's fine, but it only shows the new preset after a restart. \
+                     If you replace a preset, don't save that preset in {0} before restarting it.",
+                    self.slicer.name()
+                ),
             );
         }
         if let Some(e) = &self.error {

@@ -23,6 +23,7 @@ pub struct Helper {
     /// Shown after a successful save.
     pub done: Option<String>,
     pending: Option<Entry>,
+    slicer: crate::cp_store::Slicer,
 }
 
 impl Helper {
@@ -41,6 +42,7 @@ impl Helper {
             error: None,
             done: None,
             pending: None,
+            slicer: Default::default(),
         };
         h.step = h.next_step();
         h.reset_inputs(None);
@@ -89,8 +91,9 @@ impl Helper {
             self.log = Log::load();
             let next = ORDER.iter().position(|s| *s == e.step).and_then(|i| ORDER.get(i + 1)).copied();
             self.done = Some(format!(
-                "Saved: {}. {msg}\nRestart Creality Print before the next test, so it uses the new value.",
-                e.summary
+                "Saved: {}. {msg}\nRestart {} before the next test, so it uses the new value.",
+                e.summary,
+                self.slicer.name()
             ));
             if let Some(n) = next {
                 self.step = n;
@@ -109,6 +112,7 @@ impl Helper {
     pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, nozzle: &str, on_printer: &dyn Fn(&str) -> bool) -> Option<Save> {
         let mut out = None;
         ui.style_mut().interaction.selectable_labels = false;
+        self.slicer = store.slicer;
         let presets: Vec<String> = store
             .user
             .iter()
@@ -177,7 +181,10 @@ impl Helper {
             ui.label(g.why);
             ui.add_space(4.0);
             for (i, line) in g.how.iter().enumerate() {
-                ui.label(format!("{}. {line}", i + 1));
+                ui.label(format!("{}. {}", i + 1, line.replace("Creality Print", store.slicer.name())));
+            }
+            if store.slicer == crate::cp_store::Slicer::Orca && matches!(self.step, Step::FlowPass1 | Step::FlowPass2) {
+                ui.weak("OrcaSlicer also has \"YOLO\" flow tests in the same menu. Use Pass 1 and Pass 2 here; their numbers work with this calculation.");
             }
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Enter: {}", g.read)).strong());

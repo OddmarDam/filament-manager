@@ -62,6 +62,40 @@ impl Preset {
     }
 }
 
+/// Which slicer a store belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Slicer {
+    #[default]
+    CrealityPrint,
+    Orca,
+}
+
+impl Slicer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Slicer::CrealityPrint => "Creality Print",
+            Slicer::Orca => "OrcaSlicer",
+        }
+    }
+    pub fn other(self) -> Slicer {
+        match self {
+            Slicer::CrealityPrint => Slicer::Orca,
+            Slicer::Orca => Slicer::CrealityPrint,
+        }
+    }
+    /// This slicer's config folder on this computer.
+    pub fn find_root(self) -> Result<PathBuf> {
+        match self {
+            Slicer::CrealityPrint => find_root(),
+            Slicer::Orca => crate::orca::find_root(),
+        }
+    }
+    /// Find and load this slicer's presets.
+    pub fn load(self) -> Result<CpStore> {
+        CpStore::open(self, &self.find_root()?)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CloudLogin {
     pub user_id: String,
@@ -70,6 +104,7 @@ pub struct CloudLogin {
 
 #[derive(Debug, Default)]
 pub struct CpStore {
+    pub slicer: Slicer,
     pub root: PathBuf,
     pub user_id: Option<String>,
     pub login: Option<CloudLogin>,
@@ -134,7 +169,7 @@ fn read_json(path: &Path) -> Result<Json> {
     }
 }
 
-fn load_dir(dir: &Path, origin: Origin, out: &mut Vec<Preset>) {
+pub(crate) fn load_dir(dir: &Path, origin: Origin, out: &mut Vec<Preset>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     paths.sort();
@@ -154,6 +189,15 @@ fn load_dir(dir: &Path, origin: Origin, out: &mut Vec<Preset>) {
 }
 
 impl CpStore {
+    /// Load the presets of `slicer` from its config folder `root`.
+    pub fn open(slicer: Slicer, root: &Path) -> Result<Self> {
+        match slicer {
+            Slicer::CrealityPrint => Self::load(root),
+            Slicer::Orca => crate::orca::load(root),
+        }
+    }
+
+    /// Creality Print's presets from `root`.
     pub fn load(root: &Path) -> Result<Self> {
         let mut store = CpStore { root: root.to_path_buf(), ..Default::default() };
 
