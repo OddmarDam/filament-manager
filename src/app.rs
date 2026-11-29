@@ -44,6 +44,7 @@ pub struct App {
     inventory: Inventory,
     /// Spool id and location to record once the slot write succeeds.
     pending_load: Option<(u32, String)>,
+    calib: Option<crate::cal_ui::Helper>,
 }
 
 /// Background work started from the detail panel.
@@ -52,6 +53,8 @@ pub enum Job {
     Delete { name: String, printer: bool },
     /// Opens the "Edit values" window (no background work).
     Edit(String),
+    /// Opens the calibration helper for this preset.
+    Calibrate(String),
     Save(crate::calibrate::Save),
     Tidy(TidyRequest),
 }
@@ -119,6 +122,7 @@ impl App {
             spools: None,
             inventory: Inventory::load().unwrap_or_default(),
             pending_load: None,
+            calib: None,
         };
         app.host = app.settings.host.clone();
         app.refresh();
@@ -278,6 +282,17 @@ impl eframe::App for App {
                     self.notice = None;
                     self.wizard = Some(Wizard::new());
                 }
+                if ui.add_enabled(self.calib.is_none(), egui::Button::new("Calibrate…")).on_hover_text("Step-by-step filament calibration with Creality Print's test prints").clicked() {
+                    let first = self
+                        .data
+                        .as_ref()
+                        .and_then(|d| {
+                            let sel = self.selected.and_then(|i| d.rows.get(i)).and_then(|r| r.local).map(|l| d_name(d, l));
+                            sel.or_else(|| d.store.user.first().map(|p| p.name.clone()))
+                        })
+                        .unwrap_or_default();
+                    self.calib = Some(crate::cal_ui::Helper::new(&first));
+                }
                 if ui.add_enabled(self.spools.is_none(), egui::Button::new("Spools")).on_hover_text("Your spools: what's on hand and how much is left").clicked() {
                     self.spools = Some(Spools::new());
                 }
@@ -307,7 +322,7 @@ impl eframe::App for App {
 
         let mut open_editor: Option<Slot> = None;
         let busy = self.write_rx.is_some() || self.editor.is_some();
-        egui::Panel::left("cfs").resizable(true).default_size(270.0).show(ui, |ui| {
+        egui::Panel::left("cfs").resizable(true).default_size(270.0).min_size(230.0).show(ui, |ui| {
             ui.heading("CFS");
             let Some(snap) = self.data.as_ref().and_then(|d| d.printer.as_ref()) else {
                 ui.label("printer not loaded");
@@ -317,32 +332,40 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.monospace(s.label());
                     dot(ui, if s.loaded { hex_color(&s.color) } else { None });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = ui.add_enabled(s.loaded && !busy, egui::Button::new("Edit").small());
-                        let b = if s.loaded {
-                            b
-                        } else {
-                            b.on_disabled_hover_text("No filament loaded. The CFS only accepts settings for a loaded slot.")
-                        };
-                        if b.clicked() {
-                            open_editor = Some(s.clone());
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if s.loaded {
-                        ui.vertical(|ui| {
-                            ui.add(egui::Label::new(if s.name.is_empty() { "(unknown)" } else { &s.name }).truncate());
-                            ui.small(format!("{} · {:.0}–{:.0} °C", s.material_type, s.min_temp, s.max_temp));
-                            let loc = crate::ui_extra::slot_location(s);
-                            if let Some(sp) = self.inventory.spools.iter().find(|x| !x.empty && x.location == loc) {
-                                ui.small(format!("spool #{} · {:.0} g left", sp.id, sp.remaining_g));
-                            }
-                        });
+                    let name = if !s.loaded {
+                        "empty"
+                    } else if s.name.is_empty() {
+                        "(unknown)"
                     } else {
-                        ui.weak("empty");
-                    }
-                        });
+                        &s.name
+                    };
+                    let w = (ui.available_width() - 48.0).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = if s.loaded { RichText::new(name).strong() } else { RichText::new(name).weak() };
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(name);
                     });
+                    let b = ui.add_enabled(s.loaded && !busy, egui::Button::new("Edit").small());
+                    let b = if s.loaded {
+                        b
+                    } else {
+                        b.on_disabled_hover_text("No filament loaded. The CFS only accepts settings for a loaded slot.")
+                    };
+                    if b.clicked() {
+                        open_editor = Some(s.clone());
+                    }
                 });
+                if s.loaded {
+                    ui.indent(("slot", s.label()), |ui| {
+                        let small = |ui: &mut egui::Ui, t: String| {
+                            ui.add(egui::Label::new(RichText::new(t).small()).truncate());
+                        };
+                        small(ui, format!("{} · {:.0}–{:.0} °C", s.material_type, s.min_temp, s.max_temp));
+                        let loc = crate::ui_extra::slot_location(s);
+                        if let Some(sp) = self.inventory.spools.iter().find(|x| !x.empty && x.location == loc) {
+                            small(ui, format!("spool #{} · {:.0} g left", sp.id, sp.remaining_g));
+                        }
+                    });
+                }
                 ui.add_space(4.0);
             }
             ui.separator();
@@ -502,6 +525,9 @@ impl App {
                 }
                 if ui.add_enabled(!busy, egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
                     job = Some(Job::Edit(p.name.clone()));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Calibrate…")).clicked() {
+                    job = Some(Job::Calibrate(p.name.clone()));
                 }
                 if !confirming && ui.add_enabled(!busy, egui::Button::new("Delete preset…")).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
@@ -909,6 +935,10 @@ impl App {
 impl App {
     fn run_job(&mut self, job: Job) {
         let Some(d) = &self.data else { return };
+        if let Job::Calibrate(name) = &job {
+            self.calib = Some(crate::cal_ui::Helper::new(name));
+            return;
+        }
         if let Job::Edit(name) = &job {
             let on_printer = d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == *name) && !r.printer.is_empty());
             self.cal = Calibrate::new(&d.store, name, on_printer);
@@ -928,7 +958,7 @@ impl App {
                             .unwrap_or_else(|| "#000000".into());
                         crate::printer_db::add_filament(&host, &store, &name, &slot_edit::display_name(&name), &color)
                     }
-                    Job::Edit(_) => unreachable!(),
+                    Job::Edit(_) | Job::Calibrate(_) => unreachable!(),
                     Job::Save(save) => {
                         let kv: Vec<(&str, &str)> = save.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                         let b = crate::new_filament::set_values(&store, &save.name, &kv)?;
@@ -971,6 +1001,17 @@ impl App {
         let Ok(res) = rx.try_recv() else { return };
         self.job_rx = None;
         let ok = res.is_ok();
+        if let Some(h) = self.calib.as_mut().filter(|h| h.working) {
+            match &res {
+                Ok(m) => h.saved(m),
+                Err(e) => h.failed(e),
+            }
+            if let Ok(m) = &res {
+                self.notice = Some(m.clone());
+            }
+            self.refresh();
+            return;
+        }
         match res {
             Ok(m) => self.notice = Some(m),
             Err(e) => {
@@ -995,6 +1036,27 @@ impl App {
 impl App {
     fn extra_windows(&mut self, ctx: &egui::Context) {
         let busy = self.job_rx.is_some();
+        let nozzle = self.nozzle();
+        if let (Some(h), Some(d)) = (&mut self.calib, &self.data) {
+            let mut open = true;
+            let on_printer = |name: &str| d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == name) && !r.printer.is_empty());
+            let save = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("calibrate"), own_window("Calibrate", [980.0, 640.0]), |ui, _| {
+                let r = egui::CentralPanel::default().show(ui, |ui| h.ui(ui, &d.store, &nozzle, &on_printer)).inner;
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    open = false;
+                }
+                r
+            });
+            if !open && !h.working {
+                self.calib = None;
+            } else if let Some(s) = save {
+                if busy {
+                    h.failed("another change is still running; try again in a moment");
+                } else {
+                    self.run_job(Job::Save(s));
+                }
+            }
+        }
         if let Some(c) = &mut self.cal {
             let mut open = true;
             let save = c.show(ctx, &mut open);
@@ -1084,4 +1146,8 @@ impl App {
         self.pending_load = Some((id, loc));
         self.write_rx = Some(rx);
     }
+}
+
+fn d_name(d: &Loaded, local: usize) -> String {
+    d.store.user[local].name.clone()
 }

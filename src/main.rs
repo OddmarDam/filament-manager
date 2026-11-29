@@ -9,6 +9,8 @@ mod inventory;
 mod printer_tidy;
 mod ui_extra;
 mod settings;
+mod calibration;
+mod cal_ui;
 mod cloud;
 mod cp_store;
 mod model;
