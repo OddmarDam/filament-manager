@@ -6,6 +6,8 @@ A Linux desktop app (Rust, egui) for keeping filament presets in order between
 Unofficial and not affiliated with Creality. It edits Creality Print preset files and, over root SSH,
 the printer's own material list. It makes a backup before every change, but use it at your own risk.
 
+![Main window: filaments, where each one lives, and the CFS slots](docs/screenshots/main.png)
+
 ## Why
 
 One filament lives in four places that drift apart: Creality Print's system presets, your user presets,
@@ -25,10 +27,19 @@ all fits together.
 - **New filament** from [SpoolmanDB](https://github.com/Donkie/SpoolmanDB), from scratch, or from an
   OrcaSlicer / Bambu / Creality profile file. Creates a Creality Print preset that inherits from the
   matching Creality preset for your printer, and can add it to the printer's list.
-- **Edit values** (flow, pressure advance, temperatures, ...) after calibrating; optionally updates the printer too.
+- **Calibrate**: walks you through Creality Print's calibration tests in order (flow pass 1 and 2,
+  pressure advance, max volumetric speed, and optionally temperature and retraction), tells you what
+  to read off each print, works out the new value and saves it to the preset. Keeps a log per filament.
+- **Edit values** (flow, pressure advance, temperatures, ...) by hand; optionally updates the printer too.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
+
+| New filament from SpoolmanDB | Calibration helper |
+|---|---|
+| ![New filament](docs/screenshots/new-filament.png) | ![Calibrate](docs/screenshots/calibrate.png) |
+
+![Spools inventory](docs/screenshots/spools.png)
 
 ## Requirements
 
