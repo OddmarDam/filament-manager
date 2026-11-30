@@ -132,6 +132,7 @@ mod tests {
             humidity,
             auto_refill: None,
             print_state: None,
+            status: None,
         };
         (store, snap)
     }

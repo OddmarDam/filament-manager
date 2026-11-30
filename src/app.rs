@@ -50,7 +50,7 @@ pub struct App {
     updater: crate::updater::Updater,
     about: bool,
     /// Live print state: polled from Moonraker so printer actions unlock when a print ends.
-    state_rx: Option<Receiver<(String, anyhow::Result<String>)>>,
+    state_rx: Option<Receiver<(String, anyhow::Result<crate::printer::PrintStatus>)>>,
     state_at: std::time::Instant,
 }
 
@@ -418,7 +418,10 @@ impl eframe::App for App {
             if let Some(a) = snap.auto_refill {
                 ui.label(format!("Auto-refill {}", if a { "on" } else { "off" }));
             }
-            if let Some(st) = &snap.print_state {
+            if let Some(st) = &snap.status {
+                ui.separator();
+                print_status_ui(ui, st);
+            } else if let Some(st) = &snap.print_state {
                 ui.label(format!("Printer: {st}"));
             }
         });
@@ -1121,14 +1124,16 @@ impl App {
         crate::printer::is_busy(self.data.as_ref().and_then(|d| d.printer.as_ref()).and_then(|p| p.print_state.as_deref()))
     }
 
-    /// Asks Moonraker for the print state every 15 s, so printer actions lock and unlock with prints.
+    /// Asks the printer what it is doing every 15 s: shown in the CFS panel, and printer actions
+    /// lock and unlock with prints.
     fn poll_print_state(&mut self, ctx: &egui::Context) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(15);
         if let Some(rx) = &self.state_rx {
             if let Ok((host, r)) = rx.try_recv() {
                 self.state_rx = None;
-                if let (true, Ok(state), Some(p)) = (host == self.host, r, self.data.as_mut().and_then(|d| d.printer.as_mut())) {
-                    p.print_state = Some(state);
+                if let (true, Ok(st), Some(p)) = (host == self.host, r, self.data.as_mut().and_then(|d| d.printer.as_mut())) {
+                    p.print_state = Some(st.state.clone());
+                    p.status = Some(st);
                 }
             }
         }
@@ -1137,7 +1142,7 @@ impl App {
             let host = self.host.clone();
             let (tx, rx) = channel();
             std::thread::spawn(move || {
-                let r = crate::printer::print_state(&host);
+                let r = crate::printer::print_status(&host);
                 let _ = tx.send((host, r));
             });
             self.state_rx = Some(rx);
@@ -1290,4 +1295,48 @@ impl App {
 
 fn d_name(d: &Loaded, local: usize) -> String {
     d.store.user[local].name.clone()
+}
+
+/// The "what is the printer doing" block at the bottom of the CFS panel.
+fn print_status_ui(ui: &mut egui::Ui, st: &crate::printer::PrintStatus) {
+    use crate::printer::duration_label;
+    let busy = crate::printer::is_busy(Some(&st.state));
+    ui.label(RichText::new(st.state_label()).strong());
+    if busy || st.state == "complete" {
+        if let Some(f) = &st.file {
+            let short = f.strip_suffix(".gcode").unwrap_or(f);
+            ui.add(egui::Label::new(short).truncate()).on_hover_text(f);
+        }
+    }
+    if busy {
+        if let Some(p) = st.progress {
+            let mut text = format!("{p:.0} %");
+            if let Some((l, t)) = st.layer {
+                text += &format!(" · layer {l}/{t}");
+            }
+            ui.add(egui::ProgressBar::new((p / 100.0).clamp(0.0, 1.0) as f32).text(text));
+        }
+        if let Some(left) = st.left_s {
+            let done = chrono::Local::now() + chrono::Duration::seconds(left);
+            ui.label(format!("{} left · done about {}", duration_label(left), done.format("%H:%M")));
+        }
+        if let Some(e) = st.elapsed_s {
+            let mut text = format!("Printing for {}", duration_label(e));
+            if let Some(sp) = st.speed_pct.filter(|&sp| sp != 100) {
+                text += &format!(" · speed {sp} %");
+            }
+            ui.small(text);
+        }
+    }
+    let temp = |(c, t): (f64, f64)| if t > 0.0 { format!("{c:.0}/{t:.0} °C") } else { format!("{c:.0} °C") };
+    let mut temps = vec![];
+    if let Some(n) = st.nozzle {
+        temps.push(format!("Nozzle {}", temp(n)));
+    }
+    if let Some(b) = st.bed {
+        temps.push(format!("Bed {}", temp(b)));
+    }
+    if !temps.is_empty() {
+        ui.small(temps.join(" · "));
+    }
 }

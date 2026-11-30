@@ -72,6 +72,122 @@ pub struct PrinterSnapshot {
     pub auto_refill: Option<bool>,
     /// Klipper `print_stats.state` via Moonraker: standby, printing, paused, complete, error, cancelled.
     pub print_state: Option<String>,
+    /// What the printer is doing, refreshed with `print_state`.
+    pub status: Option<PrintStatus>,
+}
+
+/// What the printer is doing: Moonraker for the state, file and temperatures, the printer's own
+/// status push for time left, progress and layer (the same numbers its touchscreen shows).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PrintStatus {
+    pub state: String,
+    /// File name without folder.
+    pub file: Option<String>,
+    /// 0–100.
+    pub progress: Option<f64>,
+    pub left_s: Option<i64>,
+    pub elapsed_s: Option<i64>,
+    pub layer: Option<(i64, i64)>,
+    /// (current, target) °C
+    pub nozzle: Option<(f64, f64)>,
+    pub bed: Option<(f64, f64)>,
+    pub speed_pct: Option<i64>,
+}
+
+impl PrintStatus {
+    /// "standby" → "Idle" etc.
+    pub fn state_label(&self) -> &str {
+        match self.state.as_str() {
+            "printing" => "Printing",
+            "paused" => "Paused",
+            "standby" => "Idle",
+            "complete" => "Print finished",
+            "cancelled" => "Print cancelled",
+            "error" => "Error",
+            s => s,
+        }
+    }
+}
+
+/// "5 h 38 min", "12 min".
+pub fn duration_label(secs: i64) -> String {
+    let m = (secs.max(0) + 30) / 60;
+    if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// Moonraker's `print_stats`, `extruder` and `heater_bed`.
+fn parse_moonraker(st: &Value) -> Option<PrintStatus> {
+    let ps = st.get("print_stats")?;
+    let pair = |k: &str| Some((num(st.pointer(&format!("/{k}/temperature"))?)?, num(st.pointer(&format!("/{k}/target"))?)?));
+    let file = ps.get("filename").and_then(Value::as_str).filter(|f| !f.is_empty()).map(|f| f.rsplit('/').next().unwrap_or(f).to_string());
+    Some(PrintStatus {
+        state: ps.get("state")?.as_str()?.to_string(),
+        file,
+        progress: st.pointer("/virtual_sdcard/progress").and_then(num).map(|p| p * 100.0),
+        elapsed_s: ps.get("print_duration").and_then(num).map(|d| d as i64),
+        nozzle: pair("extruder"),
+        bed: pair("heater_bed"),
+        ..Default::default()
+    })
+}
+
+/// Fill in what the printer's own status push has (fields are merged across messages).
+fn merge_push(s: &mut PrintStatus, push: &Value) {
+    let int = |k: &str| push.get(k).and_then(num).map(|x| x as i64);
+    if let Some(l) = int("printLeftTime") {
+        s.left_s = Some(l);
+    }
+    if let Some(p) = int("printProgress") {
+        s.progress = Some(p as f64);
+    }
+    if let Some(e) = int("printJobTime") {
+        s.elapsed_s = Some(e);
+    }
+    if let (Some(l), Some(t)) = (int("layer"), int("TotalLayer")) {
+        if t > 0 {
+            s.layer = Some((l, t));
+        }
+    }
+    if let Some(f) = int("curFeedratePct") {
+        s.speed_pct = Some(f);
+    }
+}
+
+/// The print status. The printer's push is only read during a print; if it fails, Moonraker's
+/// numbers are kept.
+pub fn print_status(host: &str) -> Result<PrintStatus> {
+    let v: Value = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?
+        .get(format!("http://{host}:7125/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed"))
+        .send()?
+        .json()?;
+    let mut s = v.pointer("/result/status").and_then(parse_moonraker).ok_or_else(|| anyhow!("no print_stats in Moonraker reply"))?;
+    if is_busy(Some(&s.state)) {
+        if let Ok(mut ws) = connect(host) {
+            let mut push = serde_json::Map::new();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && !push.contains_key("printLeftTime") {
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(&t) {
+                            push.extend(o);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = ws.close(None);
+            merge_push(&mut s, &Value::Object(push));
+        }
+    }
+    Ok(s)
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -204,7 +320,10 @@ pub fn fetch(host: &str) -> Result<PrinterSnapshot> {
     if snap.materials.is_empty() {
         return Err(anyhow!("printer did not return its material list"));
     }
-    snap.print_state = print_state(host).ok();
+    if let Ok(st) = print_status(host) {
+        snap.print_state = Some(st.state.clone());
+        snap.status = Some(st);
+    }
     Ok(snap)
 }
 
@@ -399,5 +518,35 @@ mod live {
         let (before, after) = write_slot(&host, &w).unwrap();
         println!("before {before:?}\nafter  {after:?}");
         assert_eq!(after.name, b.name);
+    }
+
+    #[test]
+    fn print_status_from_moonraker_and_push() {
+        let st = json!({
+            "print_stats": {"filename": "Body1_PLA_21h25m52s.gcode", "print_duration": 51812.0, "state": "printing"},
+            "virtual_sdcard": {"progress": 0.6917},
+            "extruder": {"temperature": 209.47, "target": 210.0},
+            "heater_bed": {"temperature": 60.09, "target": 60.0}
+        });
+        let mut s = parse_moonraker(&st).unwrap();
+        assert_eq!(s.state_label(), "Printing");
+        assert_eq!(s.file.as_deref(), Some("Body1_PLA_21h25m52s.gcode"));
+        assert_eq!(s.nozzle, Some((209.47, 210.0)));
+        assert!((s.progress.unwrap() - 69.17).abs() < 0.01);
+        // The printer's push: numbers as ints and strings, the touchscreen's own time left.
+        merge_push(&mut s, &json!({"printLeftTime": 20263, "printProgress": 69, "printJobTime": 51823, "layer": 533, "TotalLayer": 765, "curFeedratePct": 125, "nozzleTemp": "209.52"}));
+        assert_eq!(s.left_s, Some(20263));
+        assert_eq!(s.progress, Some(69.0));
+        assert_eq!(s.layer, Some((533, 765)));
+        assert_eq!(s.speed_pct, Some(125));
+        assert_eq!(duration_label(20263), "5 h 38 min");
+        assert_eq!(duration_label(600), "10 min");
+    }
+
+    #[test]
+    #[ignore = "reads the real printer (K2_HOST, default k2pro-local.lan)"]
+    fn live_print_status() {
+        let host = std::env::var("K2_HOST").unwrap_or_else(|_| "k2pro-local.lan".into());
+        println!("{:?}", print_status(&host).unwrap());
     }
 }
