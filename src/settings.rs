@@ -16,6 +16,9 @@ pub struct Settings {
     /// Which slicer's presets to manage.
     #[serde(default)]
     pub slicer: crate::cp_store::Slicer,
+    /// Don't ask GitHub for a newer release at startup.
+    #[serde(default)]
+    pub skip_update_check: bool,
 }
 
 fn path() -> Option<std::path::PathBuf> {

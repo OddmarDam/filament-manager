@@ -37,6 +37,10 @@ all fits together.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
+- **Updates**: at startup the app asks GitHub whether a newer release is out (turn it off in the
+  Updates window, under the version number in the top bar). "Install and restart" downloads the new
+  version, checks it against its `.sha256` file and replaces the program in place.
+  `filament-manager update` does the same from a terminal.
 - **Printer access**: sets up the root SSH login the printer list and Tidy need. Type the root password
   once; the app adds its own key to the printer and tests the connection. The password isn't saved.
 

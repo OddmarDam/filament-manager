@@ -46,6 +46,7 @@ pub struct App {
     pending_load: Option<(u32, String)>,
     calib: Option<crate::cal_ui::Helper>,
     access: Option<crate::access::Access>,
+    updater: crate::updater::Updater,
 }
 
 /// Background work started from the detail panel.
@@ -127,7 +128,9 @@ impl App {
             pending_load: None,
             calib: None,
             access: None,
+            updater: crate::updater::Updater::new(false),
         };
+        app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
         app.refresh();
         app
@@ -317,6 +320,14 @@ impl eframe::App for App {
                 if ui.add_enabled(self.tidy.is_none(), egui::Button::new("Tidy printer…")).on_hover_text("Delete old print files and logs on the printer").clicked() {
                     self.notice = None;
                     self.tidy = Some(Tidy::new(&self.host));
+                }
+                if let Some(u) = &self.updater.available {
+                    let b = egui::Button::new(RichText::new(format!("⬆ {} available", u.version)).color(Color32::WHITE)).fill(Color32::from_rgb(0x3c, 0x9a, 0x50));
+                    if ui.add(b).on_hover_text("A newer version is out: see what changed and install it").clicked() {
+                        self.updater.open = true;
+                    }
+                } else if ui.small_button(format!("v{}", crate::updater::CURRENT)).on_hover_text("Check for updates").clicked() {
+                    self.updater.open = true;
                 }
                 if ui.add_enabled(self.access.is_none(), egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
                     self.access = Some(crate::access::Access::new());
@@ -1115,6 +1126,15 @@ impl App {
                     self.run_job(Job::Save(s));
                 }
             }
+        }
+        let mut check = !self.settings.skip_update_check;
+        let mut changed = false;
+        if self.updater.show(ctx, &mut check, &mut changed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if changed {
+            self.settings.skip_update_check = !check;
+            self.settings.save();
         }
         if let Some(a) = &mut self.access {
             let mut open = true;

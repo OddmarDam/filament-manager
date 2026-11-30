@@ -21,13 +21,29 @@ mod model;
 mod printer;
 mod slot_edit;
 mod spoolman;
+mod updater;
 
 /// Small command line for scripted changes; with no arguments the window opens.
 ///   filament-manager push   "<preset>"            add/update it on the printer's list
 ///   filament-manager delete "<preset>" [--printer] delete the slicer preset (backup first)
 ///   filament-manager set    "<preset>" key=value… set single values in a user preset
+///   filament-manager update                        install the latest release, if newer
 /// They work on the slicer chosen in the app; add --orca or --creality to pick one.
 fn cli(args: &[String]) -> anyhow::Result<()> {
+    if args[0] == "update" {
+        return match updater::check()? {
+            None => {
+                println!("{} is the latest version.", updater::CURRENT);
+                Ok(())
+            }
+            Some(u) => {
+                println!("Installing {} …", u.version);
+                let exe = updater::install(&u)?;
+                println!("Updated {} to {}.", exe.display(), u.version);
+                Ok(())
+            }
+        };
+    }
     let settings = settings::Settings::load();
     let host = settings.host;
     anyhow::ensure!(!host.is_empty(), "no printer address: set it in the app or with K2_HOST");

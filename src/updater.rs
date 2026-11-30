@@ -1,0 +1,401 @@
+//! Update check and self-update from the GitHub releases.
+//!
+//! The check asks GitHub for the latest published release (drafts and pre-releases are never
+//! offered). Installing downloads this platform's package, checks it against the release's
+//! `.sha256` file, takes the program out of it and replaces the running executable in place.
+//! Only the program is replaced: the icons are built into it, and the README, licences and
+//! assets beside it don't change between versions in a way the app depends on.
+
+use anyhow::{Context, Result, anyhow, bail};
+use eframe::egui::{self, Color32, RichText};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+const REPO: &str = "OddmarDam/filament-manager";
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
+const GREEN: Color32 = Color32::from_rgb(0x3c, 0x9a, 0x50);
+
+#[cfg(windows)]
+const PLATFORM: &str = "windows-x86_64";
+#[cfg(not(windows))]
+const PLATFORM: &str = "linux-x86_64";
+#[cfg(windows)]
+const EXT: &str = "zip";
+#[cfg(not(windows))]
+const EXT: &str = "tar.gz";
+#[cfg(windows)]
+const EXE: &str = "filament-manager.exe";
+#[cfg(not(windows))]
+const EXE: &str = "filament-manager";
+
+#[derive(Debug, Clone)]
+pub struct Update {
+    pub version: String,
+    pub notes: String,
+    pub page: String,
+    archive: String,
+    checksum: String,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// "v0.1.10" → (0, 1, 10). Anything else → None.
+fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let mut it = s.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
+    let v = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(v)
+}
+
+fn client(timeout: u64) -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout))
+        .user_agent(concat!("filament-manager/", env!("CARGO_PKG_VERSION")))
+        .build()?)
+}
+
+/// The newer release for this platform, if there is one.
+pub fn check() -> Result<Option<Update>> {
+    let r: Release = client(15)?
+        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .header("Accept", "application/vnd.github+json")
+        .send()?
+        .error_for_status()
+        .context("asking GitHub for the latest release")?
+        .json()?;
+    newer(r, CURRENT)
+}
+
+fn newer(r: Release, current: &str) -> Result<Option<Update>> {
+    let latest = parse_version(&r.tag_name).ok_or_else(|| anyhow!("unexpected release tag {}", r.tag_name))?;
+    let current = parse_version(current).ok_or_else(|| anyhow!("unexpected version {current}"))?;
+    if latest <= current {
+        return Ok(None);
+    }
+    let name = format!("filament-manager-{}-{PLATFORM}.{EXT}", r.tag_name);
+    let url = |n: &str| r.assets.iter().find(|a| a.name == n).map(|a| a.browser_download_url.clone());
+    let (Some(archive), Some(checksum)) = (url(&name), url(&format!("{name}.sha256"))) else {
+        bail!("{} has no {name} download yet; try again later", r.tag_name);
+    };
+    Ok(Some(Update { version: r.tag_name, notes: r.body, page: r.html_url, archive, checksum }))
+}
+
+/// Why this copy can't update itself, if it can't.
+pub fn cannot_install() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let s = exe.to_string_lossy();
+    if s.contains("/target/") || s.contains("\\target\\") {
+        return Some("This copy is built from source: update with git pull and cargo build.".into());
+    }
+    None
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Downloads, checks and installs `u`. Returns the path to start the new version from.
+pub fn install(u: &Update) -> Result<PathBuf> {
+    if let Some(why) = cannot_install() {
+        bail!(why);
+    }
+    // Taken before the swap: on Linux the running file's /proc path turns into "(deleted)".
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let c = client(300)?;
+    let sums = c.get(&u.checksum).send()?.error_for_status()?.text()?;
+    let want = sums.split_whitespace().next().unwrap_or("").to_lowercase();
+    let archive = c.get(&u.archive).send()?.error_for_status()?.bytes().context("downloading the update")?;
+    let got = sha256_hex(&archive);
+    if want.len() != 64 || got != want {
+        bail!("the download doesn't match its checksum (got {got}, expected {want}); nothing was changed");
+    }
+    let program = extract(&archive)?;
+    let dir = exe.parent().ok_or_else(|| anyhow!("no folder for {}", exe.display()))?;
+    let tmp = dir.join(format!(".{EXE}.update"));
+    write_program(&tmp, &program).with_context(|| {
+        format!("can't write to {}; download the new version by hand from the release page", dir.display())
+    })?;
+    let swapped = self_replace::self_replace(&tmp).context("replacing the program");
+    let _ = std::fs::remove_file(&tmp);
+    swapped?;
+    Ok(exe)
+}
+
+fn write_program(path: &Path, data: &[u8]) -> Result<()> {
+    std::fs::write(path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// The program file from the package (`<folder>/filament-manager[.exe]`).
+#[cfg(not(windows))]
+fn extract(archive: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    for entry in tar.entries()? {
+        let mut e = entry?;
+        let path = e.path()?.into_owned();
+        if path.components().count() == 2 && path.file_name().is_some_and(|n| n == EXE) {
+            let mut out = Vec::new();
+            e.read_to_end(&mut out)?;
+            return Ok(out);
+        }
+    }
+    bail!("the package has no {EXE}")
+}
+
+#[cfg(windows)]
+fn extract(archive: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))?;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        let name = f.name().replace('\\', "/");
+        let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() == 2 && parts[1] == EXE {
+            let mut out = Vec::new();
+            f.read_to_end(&mut out)?;
+            return Ok(out);
+        }
+    }
+    bail!("the package has no {EXE}")
+}
+
+/// Starts the new version; the caller closes this one.
+pub fn restart(exe: &Path) -> Result<()> {
+    std::process::Command::new(exe).spawn().with_context(|| format!("starting {}", exe.display()))?;
+    Ok(())
+}
+
+enum Msg {
+    Checked(Result<Option<Update>>),
+    Installed(Result<PathBuf>),
+}
+
+/// Update state and the "Updates" window.
+pub struct Updater {
+    pub available: Option<Update>,
+    pub open: bool,
+    rx: Option<Receiver<Msg>>,
+    checked: bool,
+    installing: bool,
+    error: Option<String>,
+    installed: Option<PathBuf>,
+}
+
+impl Updater {
+    pub fn new(check_at_start: bool) -> Self {
+        let mut u = Updater { available: None, open: false, rx: None, checked: false, installing: false, error: None, installed: None };
+        if check_at_start {
+            u.check();
+        }
+        u
+    }
+
+    pub fn check(&mut self) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Checked(check()));
+        });
+        self.error = None;
+        self.rx = Some(rx);
+    }
+
+    fn install(&mut self, u: Update) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Installed(install(&u)));
+        });
+        self.error = None;
+        self.installing = true;
+        self.rx = Some(rx);
+    }
+
+    pub fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.rx else { return };
+        match rx.try_recv() {
+            Ok(Msg::Checked(r)) => {
+                self.rx = None;
+                self.checked = true;
+                match r {
+                    Ok(u) => self.available = u,
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+            }
+            Ok(Msg::Installed(r)) => {
+                self.rx = None;
+                self.installing = false;
+                match r {
+                    Ok(p) => self.installed = Some(p),
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+            }
+            Err(_) => ctx.request_repaint_after(Duration::from_millis(150)),
+        }
+    }
+
+    /// Draws the window when open. Returns true when the app should close (after a restart).
+    pub fn show(&mut self, ctx: &egui::Context, check_at_start: &mut bool, settings_changed: &mut bool) -> bool {
+        self.receive(ctx);
+        if !self.open {
+            return false;
+        }
+        let mut quit = false;
+        let mut open = true;
+        egui::Window::new("Updates").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
+            ui.label(format!("This is version {CURRENT}."));
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.busy(), egui::Button::new("Check now")).clicked() {
+                    self.check();
+                }
+                if self.busy() {
+                    ui.spinner();
+                    ui.label(if self.installing { "downloading and installing…" } else { "checking…" });
+                }
+                if ui.checkbox(check_at_start, "Check for updates at startup").changed() {
+                    *settings_changed = true;
+                }
+            });
+            if let Some(e) = &self.error {
+                ui.colored_label(RED, e);
+            }
+            if let Some(exe) = self.installed.clone() {
+                ui.colored_label(GREEN, "Update installed. Restart to use it.");
+                if ui.button("Restart now").clicked() {
+                    match restart(&exe) {
+                        Ok(()) => quit = true,
+                        Err(e) => self.error = Some(format!("{e:#}")),
+                    }
+                }
+                return;
+            }
+            let Some(u) = self.available.clone() else {
+                if self.checked && self.error.is_none() && !self.busy() {
+                    ui.colored_label(GREEN, "You have the latest version.");
+                }
+                return;
+            };
+            ui.separator();
+            ui.label(RichText::new(format!("{} is available", u.version)).strong());
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.label(&u.notes);
+            });
+            ui.horizontal(|ui| {
+                let why = cannot_install();
+                let b = ui.add_enabled(why.is_none() && !self.busy(), egui::Button::new("Install and restart"));
+                if let Some(w) = &why {
+                    b.on_disabled_hover_text(w);
+                } else if b.clicked() {
+                    self.install(u.clone());
+                }
+                ui.hyperlink_to("Release page", &u.page);
+            });
+            ui.weak("Replaces the program file in its folder. Your settings, presets and inventory aren't touched.");
+        });
+        if !open {
+            self.open = false;
+        }
+        quit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, assets: &[&str]) -> Release {
+        Release {
+            tag_name: tag.into(),
+            html_url: format!("https://example/{tag}"),
+            body: "notes".into(),
+            assets: assets.iter().map(|n| Asset { name: n.to_string(), browser_download_url: format!("https://dl/{n}") }).collect(),
+        }
+    }
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("v0.1.10"), Some((0, 1, 10)));
+        assert_eq!(parse_version("0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_version("v1.2"), None);
+        assert_eq!(parse_version("v1.2.3-rc1"), None);
+        assert!(parse_version("v0.1.10") > parse_version("v0.1.9"));
+    }
+
+    #[test]
+    fn offers_only_newer_with_this_platforms_download() {
+        let name = format!("filament-manager-v0.1.4-{PLATFORM}.{EXT}");
+        let sha = format!("{name}.sha256");
+        let u = newer(release("v0.1.4", &[&name, &sha]), "0.1.3").unwrap().unwrap();
+        assert_eq!(u.version, "v0.1.4");
+        assert!(u.archive.ends_with(&name) && u.checksum.ends_with(&sha));
+        assert!(newer(release("v0.1.3", &[&name, &sha]), "0.1.3").unwrap().is_none());
+        assert!(newer(release("v0.1.2", &[]), "0.1.3").unwrap().is_none());
+        assert!(newer(release("v0.1.4", &[&name]), "0.1.3").is_err(), "no checksum file → don't offer it");
+    }
+
+    #[test]
+    fn checksum() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn extracts_the_program_from_a_release_tarball() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut t = tar::Builder::new(&mut gz);
+            for (path, data) in [("fm-v9/README.md", &b"readme"[..]), ("fm-v9/tools/filament-manager", b"wrong"), ("fm-v9/filament-manager", b"program")] {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(data.len() as u64);
+                h.set_mode(0o755);
+                h.set_cksum();
+                t.append_data(&mut h, path, data).unwrap();
+            }
+            t.finish().unwrap();
+        }
+        let archive = gz.finish().unwrap();
+        assert_eq!(extract(&archive).unwrap(), b"program");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extracts_the_program_from_a_release_zip() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for (path, data) in [("fm-v9/README.md", &b"readme"[..]), ("fm-v9/assets/filament-manager.exe", b"wrong"), ("fm-v9/filament-manager.exe", b"program")] {
+                z.start_file(path, o).unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        assert_eq!(extract(buf.get_ref()).unwrap(), b"program");
+    }
+}
