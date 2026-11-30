@@ -45,6 +45,7 @@ pub struct App {
     /// Spool id and location to record once the slot write succeeds.
     pending_load: Option<(u32, String)>,
     calib: Option<crate::cal_ui::Helper>,
+    access: Option<crate::access::Access>,
 }
 
 /// Background work started from the detail panel.
@@ -125,6 +126,7 @@ impl App {
             inventory: Inventory::load().unwrap_or_default(),
             pending_load: None,
             calib: None,
+            access: None,
         };
         app.host = app.settings.host.clone();
         app.refresh();
@@ -315,6 +317,9 @@ impl eframe::App for App {
                 if ui.add_enabled(self.tidy.is_none(), egui::Button::new("Tidy printer…")).on_hover_text("Delete old print files and logs on the printer").clicked() {
                     self.notice = None;
                     self.tidy = Some(Tidy::new(&self.host));
+                }
+                if ui.add_enabled(self.access.is_none(), egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
+                    self.access = Some(crate::access::Access::new());
                 }
                 if let Some(d) = &self.data {
                     ui.separator();
@@ -1109,6 +1114,13 @@ impl App {
                 if !busy {
                     self.run_job(Job::Save(s));
                 }
+            }
+        }
+        if let Some(a) = &mut self.access {
+            let mut open = true;
+            a.show(ctx, &self.host, &mut open);
+            if !open {
+                self.access = None;
             }
         }
         if let Some(t) = &mut self.tidy {

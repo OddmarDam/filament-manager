@@ -28,6 +28,10 @@ pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String>
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up for each call
     }
+    // The key the "Printer access" window installs; ssh still tries the user's own keys too.
+    if let Some(k) = crate::access::key_path().filter(|k| k.exists()) {
+        c.arg("-i").arg(k);
+    }
     c.args([&format!("root@{host}"), cmd]);
     c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -41,6 +45,10 @@ pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String>
         let err = String::from_utf8_lossy(&out.stderr);
         let hint = if err.contains("timed out") || err.contains("Connection refused") {
             " (is root access on, and does the network let port 22 through? Intrusion prevention may block repeated SSH)"
+        } else if err.contains("Permission denied") {
+            " (the printer has no key from this computer yet: open Printer access… to install one with the root password)"
+        } else if err.contains("IDENTIFICATION HAS CHANGED") || err.contains("Host key verification failed") {
+            " (the printer's host key changed, e.g. after a firmware update: open Printer access… to forget the old one)"
         } else {
             ""
         };
