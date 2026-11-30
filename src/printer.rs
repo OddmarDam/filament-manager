@@ -592,9 +592,9 @@ mod live {
     }
 
     #[test]
-    #[ignore = "reads the real printer (K2_HOST, default k2pro-local.lan)"]
+    #[ignore = "reads the real printer: set K2_HOST"]
     fn live_print_status() {
-        let host = std::env::var("K2_HOST").unwrap_or_else(|_| "k2pro-local.lan".into());
+        let host = std::env::var("K2_HOST").expect("set K2_HOST to the printer address for live tests");
         println!("{:?}", print_status(&host).unwrap());
     }
 }
