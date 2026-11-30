@@ -8,6 +8,7 @@ use crate::calibrate::Calibrate;
 use crate::ui_extra::{Spools, Tidy, TidyRequest};
 use crate::inventory::Inventory;
 use eframe::egui::{self, Color32, RichText, Sense, vec2};
+use crate::ui_util::{BUSY, PRINTING, gated};
 use std::sync::mpsc::{Receiver, channel};
 
 pub struct Loaded {
@@ -48,6 +49,9 @@ pub struct App {
     access: Option<crate::access::Access>,
     updater: crate::updater::Updater,
     about: bool,
+    /// Live print state: polled from Moonraker so printer actions unlock when a print ends.
+    state_rx: Option<Receiver<(String, anyhow::Result<String>)>>,
+    state_at: std::time::Instant,
 }
 
 /// Background work started from the detail panel.
@@ -131,6 +135,8 @@ impl App {
             access: None,
             updater: crate::updater::Updater::new(false),
             about: false,
+            state_rx: None,
+            state_at: std::time::Instant::now(),
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -252,6 +258,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive();
+        self.poll_print_state(&ctx);
         let loading = self.rx.is_some();
         if loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -295,17 +302,19 @@ impl eframe::App for App {
                     self.settings.save();
                     self.refresh();
                 }
-                if ui.add_enabled(!loading, egui::Button::new("⟳ Refresh")).clicked() {
+                if gated(ui, &[(loading, "Loading…")], egui::Button::new("⟳ Refresh")).clicked() {
                     self.refresh();
                 }
                 if loading {
                     ui.spinner();
                 }
-                if ui.add_enabled(self.wizard.is_none(), egui::Button::new("＋ New filament")).on_hover_text(format!("Create a {} preset from SpoolmanDB", self.settings.slicer.name())).clicked() {
+                let no_store = if loading { "Still loading…" } else { "The slicer's presets couldn't be read; see the error below the top bar." };
+                let no_store = (self.data.is_none(), no_store);
+                if gated(ui, &[(self.wizard.is_some(), "The New filament window is already open."), no_store], egui::Button::new("＋ New filament")).on_hover_text(format!("Create a {} preset from SpoolmanDB", self.settings.slicer.name())).clicked() {
                     self.notice = None;
                     self.wizard = Some(Wizard::new());
                 }
-                if ui.add_enabled(self.calib.is_none(), egui::Button::new("Calibrate…")).on_hover_text(format!("Step-by-step filament calibration with {}'s test prints", self.settings.slicer.name())).clicked() {
+                if gated(ui, &[(self.calib.is_some(), "The calibration window is already open."), no_store], egui::Button::new("Calibrate…")).on_hover_text(format!("Step-by-step filament calibration with {}'s test prints", self.settings.slicer.name())).clicked() {
                     let first = self
                         .data
                         .as_ref()
@@ -316,10 +325,11 @@ impl eframe::App for App {
                         .unwrap_or_default();
                     self.calib = Some(crate::cal_ui::Helper::new(&first));
                 }
-                if ui.add_enabled(self.spools.is_none(), egui::Button::new("Spools")).on_hover_text("Your spools: what's on hand and how much is left").clicked() {
+                if gated(ui, &[(self.spools.is_some(), "The Spools window is already open."), no_store], egui::Button::new("Spools")).on_hover_text("Your spools: what's on hand and how much is left").clicked() {
                     self.spools = Some(Spools::new());
                 }
-                if ui.add_enabled(self.tidy.is_none(), egui::Button::new("Tidy printer…")).on_hover_text("Delete old print files and logs on the printer").clicked() {
+                let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
+                if gated(ui, &[(self.tidy.is_some(), "The Tidy window is already open."), no_host], egui::Button::new("Tidy printer…")).on_hover_text("Delete old print files and logs on the printer").clicked() {
                     self.notice = None;
                     self.tidy = Some(Tidy::new(&self.host));
                 }
@@ -332,7 +342,7 @@ impl eframe::App for App {
                 if ui.small_button(format!("ⓘ v{}", crate::updater::CURRENT)).on_hover_text("About Filament Manager: version, updates, links").clicked() {
                     self.about = true;
                 }
-                if ui.add_enabled(self.access.is_none(), egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
+                if gated(ui, &[(self.access.is_some(), "The Printer access window is already open.")], egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
                     self.access = Some(crate::access::Access::new());
                 }
                 if let Some(d) = &self.data {
@@ -356,7 +366,6 @@ impl eframe::App for App {
         });
 
         let mut open_editor: Option<Slot> = None;
-        let busy = self.write_rx.is_some() || self.editor.is_some();
         egui::Panel::left("cfs").resizable(true).default_size(270.0).min_size(230.0).show(ui, |ui| {
             ui.heading("CFS");
             let Some(snap) = self.data.as_ref().and_then(|d| d.printer.as_ref()) else {
@@ -379,13 +388,12 @@ impl eframe::App for App {
                         let text = if s.loaded { RichText::new(name).strong() } else { RichText::new(name).weak() };
                         ui.add(egui::Label::new(text).truncate()).on_hover_text(name);
                     });
-                    let b = ui.add_enabled(s.loaded && !busy, egui::Button::new("Edit").small());
-                    let b = if s.loaded {
-                        b
-                    } else {
-                        b.on_disabled_hover_text("No filament loaded. The CFS only accepts settings for a loaded slot.")
-                    };
-                    if b.clicked() {
+                    let blocked = [
+                        (!s.loaded, "No filament loaded. The CFS only accepts settings for a loaded slot."),
+                        (self.editor.is_some(), "A slot editor is already open."),
+                        (self.write_rx.is_some(), BUSY),
+                    ];
+                    if gated(ui, &blocked, egui::Button::new("Edit").small()).clicked() {
                         open_editor = Some(s.clone());
                     }
                 });
@@ -547,26 +555,30 @@ impl App {
             if n > 0 {
                 ui.label(format!("On hand: {n} spool(s), {:.0} g", g));
             }
-            let busy = self.job_rx.is_some();
+            let busy = (self.job_rx.is_some(), BUSY);
+            let printing = (self.printing(), PRINTING);
+            let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
+            let no_printer = (d.printer.is_none(), "The printer didn't answer at the last refresh; see the error below the top bar, then ⟳ Refresh.");
             let confirm_id = egui::Id::NULL.with(("confirm-delete", &p.name));
             let confirming = ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false);
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new(if r.printer.is_empty() { "Add to printer list" } else { "Update on printer list" }))
+                let label = if r.printer.is_empty() { "Add to printer list" } else { "Update on printer list" };
+                if gated(ui, &[busy, no_host, no_printer, printing], egui::Button::new(label))
                     .on_hover_text("Writes this preset's settings into the printer's filament list over SSH (touchscreen restarts ~30 s)")
                     .clicked()
                 {
                     job = Some(Job::Push(p.name.clone()));
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
+                if gated(ui, &[busy], egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
                     job = Some(Job::Edit(p.name.clone()));
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Calibrate…")).clicked() {
+                if gated(ui, &[busy], egui::Button::new("Calibrate…")).on_hover_text("This filament in the step-by-step calibration helper").clicked() {
                     job = Some(Job::Calibrate(p.name.clone()));
                 }
                 let other = d.store.slicer.other().name();
-                if ui
-                    .add_enabled(!busy, egui::Button::new(format!("Copy to {other}")))
+                let missing = format!("{other} isn't installed (no {other} settings folder found).");
+                let not_installed = (d.store.slicer.other().find_root().is_err(), missing.as_str());
+                if gated(ui, &[busy, not_installed], egui::Button::new(format!("Copy to {other}")))
                     .on_hover_text(format!(
                         "Make the same filament in {other}, on top of {other}'s own preset for this material and printer. \
                          Replaces an existing copy there (backed up first)."
@@ -575,10 +587,10 @@ impl App {
                 {
                     job = Some(Job::Copy(p.name.clone()));
                 }
-                if !confirming && ui.add_enabled(!busy, egui::Button::new("Delete preset…")).clicked() {
+                if !confirming && gated(ui, &[busy], egui::Button::new("Delete preset…")).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
                 }
-                if busy {
+                if busy.0 {
                     ui.spinner();
                 }
             });
@@ -587,9 +599,15 @@ impl App {
                 let mut also = ui.ctx().data(|m| m.get_temp::<bool>(printer_id)).unwrap_or(!r.printer.is_empty());
                 ui.group(|ui| {
                     ui.label(format!("Delete \"{}\" from {}? The files are backed up first.", p.name, d.store.slicer.name()));
-                    if !r.printer.is_empty() && ui.checkbox(&mut also, "Also remove it from the printer's list").changed() {
-                        ui.ctx().data_mut(|m| m.insert_temp(printer_id, also));
+                    if !r.printer.is_empty() {
+                        let mut shown = also && !printing.0;
+                        let cb = gated(ui, &[printing, no_host, no_printer], egui::Checkbox::new(&mut shown, "Also remove it from the printer's list"));
+                        if cb.changed() {
+                            also = shown;
+                            ui.ctx().data_mut(|m| m.insert_temp(printer_id, also));
+                        }
                     }
+                    let also = also && !printing.0 && !no_host.0 && !no_printer.0;
                     if !r.slots.is_empty() {
                         ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
                     }
@@ -765,11 +783,7 @@ impl App {
         if writing {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        let printing = d
-            .printer
-            .as_ref()
-            .and_then(|p| p.print_state.as_deref())
-            .is_some_and(|s| s == "printing" || s == "paused");
+        let printing = crate::printer::is_busy(d.printer.as_ref().and_then(|p| p.print_state.as_deref()));
         let mut open = true;
         let mut cancel = false;
         let mut send: Option<SlotWrite> = None;
@@ -882,8 +896,13 @@ impl App {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let valid = ed.draft.as_ref().is_some_and(|w| w.validate().is_ok());
-                    if ui.add_enabled(valid && !writing && !printing, egui::Button::new("Write to slot")).clicked() {
+                    let invalid = match ed.draft.as_ref().map(|w| w.validate()) {
+                        None => Some("Pick a preset first.".to_string()),
+                        Some(Err(e)) => Some(format!("{e:#}")),
+                        Some(Ok(())) => None,
+                    };
+                    let blocked = [(writing, "Writing…"), (printing, PRINTING), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+                    if gated(ui, &blocked, egui::Button::new("Write to slot")).clicked() {
                         send = ed.draft.clone();
                     }
                     if ui.button("Cancel").clicked() {
@@ -940,7 +959,9 @@ impl App {
             }
         }
         let printer = self.machine();
+        let printing = self.printing();
         let (Some(w), Some(d)) = (self.wizard.as_mut(), self.data.as_ref()) else { return };
+        w.printing = printing;
         let mut open = true;
         let req = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("new-filament"), own_window("New filament", [820.0, 760.0]), |ui, _class| {
             let r = egui::CentralPanel::default().show(ui, |ui| w.ui(ui, &d.store, &printer)).inner;
@@ -1095,14 +1116,45 @@ impl App {
 }
 
 impl App {
+    /// Printing or paused, as of the last poll.
+    fn printing(&self) -> bool {
+        crate::printer::is_busy(self.data.as_ref().and_then(|d| d.printer.as_ref()).and_then(|p| p.print_state.as_deref()))
+    }
+
+    /// Asks Moonraker for the print state every 15 s, so printer actions lock and unlock with prints.
+    fn poll_print_state(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+        if let Some(rx) = &self.state_rx {
+            if let Ok((host, r)) = rx.try_recv() {
+                self.state_rx = None;
+                if let (true, Ok(state), Some(p)) = (host == self.host, r, self.data.as_mut().and_then(|d| d.printer.as_mut())) {
+                    p.print_state = Some(state);
+                }
+            }
+        }
+        let has_printer = self.data.as_ref().is_some_and(|d| d.printer.is_some());
+        if self.state_rx.is_none() && self.rx.is_none() && has_printer && !self.host.trim().is_empty() && self.state_at.elapsed() >= EVERY {
+            let host = self.host.clone();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let r = crate::printer::print_state(&host);
+                let _ = tx.send((host, r));
+            });
+            self.state_rx = Some(rx);
+            self.state_at = std::time::Instant::now();
+        }
+        ctx.request_repaint_after(EVERY);
+    }
+
     fn extra_windows(&mut self, ctx: &egui::Context) {
         let busy = self.job_rx.is_some();
+        let printing = self.printing();
         let nozzle = self.nozzle();
         if let (Some(h), Some(d)) = (&mut self.calib, &self.data) {
             let mut open = true;
             let on_printer = |name: &str| d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == name) && !r.printer.is_empty());
             let save = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("calibrate"), own_window("Calibrate", [980.0, 640.0]), |ui, _| {
-                let r = egui::CentralPanel::default().show(ui, |ui| h.ui(ui, &d.store, &nozzle, &on_printer)).inner;
+                let r = egui::CentralPanel::default().show(ui, |ui| h.ui(ui, &d.store, &nozzle, &on_printer, printing)).inner;
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
@@ -1120,7 +1172,7 @@ impl App {
         }
         if let Some(c) = &mut self.cal {
             let mut open = true;
-            let save = c.show(ctx, &mut open);
+            let save = c.show(ctx, &mut open, printing);
             if !open && !c.working {
                 self.cal = None;
             } else if let Some(s) = save {
@@ -1159,7 +1211,7 @@ impl App {
         }
         if let Some(t) = &mut self.tidy {
             let mut open = true;
-            let req = t.show(ctx, &self.host, &mut open);
+            let req = t.show(ctx, &self.host, &mut open, printing);
             if !open && !t.working {
                 self.tidy = None;
             } else if let Some(r) = req {

@@ -78,7 +78,8 @@ impl Calibrate {
         out
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, open: &mut bool) -> Option<Save> {
+    /// `printing`: the printer list can't be updated now (the checkbox is disabled).
+    pub fn show(&mut self, ctx: &egui::Context, open: &mut bool, printing: bool) -> Option<Save> {
         let mut save = None;
         egui::Window::new(format!("Edit values: {}", self.name)).open(open).collapsible(false).default_width(460.0).show(ctx, |ui| {
             egui::Grid::new("cal").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -99,16 +100,20 @@ impl Calibrate {
                 }
             });
             ui.small("Values are written into the preset itself; anything you don't change still comes from its parent.");
-            ui.checkbox(&mut self.push, "Also update the printer's filament list (touchscreen restarts ~30 s)");
+            let mut push = self.push && !printing;
+            if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
+                self.push = push;
+            }
             let changes = self.changes();
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::from_rgb(0xd9, 0x53, 0x4f), e);
             }
             ui.horizontal(|ui| {
                 let label = if changes.is_empty() { "No changes".to_string() } else { format!("Save {} change(s)", changes.len()) };
-                if ui.add_enabled(!changes.is_empty() && !self.working, egui::Button::new(label)).clicked() {
+                let blocked = [(self.working, "Saving…"), (changes.is_empty(), "Change a value first.")];
+                if crate::ui_util::gated(ui, &blocked, egui::Button::new(label)).clicked() {
                     self.error = None;
-                    save = Some(Save { name: self.name.clone(), values: changes.clone(), push: self.push });
+                    save = Some(Save { name: self.name.clone(), values: changes.clone(), push: self.push && !printing });
                 }
                 if self.working {
                     ui.spinner();

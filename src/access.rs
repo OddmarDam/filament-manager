@@ -201,7 +201,8 @@ impl Access {
             ui.horizontal(|ui| {
                 ui.label("Root password");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(180.0));
-                let go = ui.add_enabled(!busy && !host.is_empty() && !self.password.is_empty(), egui::Button::new("Install key"));
+                let blocked = [(busy, "Working…"), (host.is_empty(), "Enter the printer's address in the top bar first."), (self.password.is_empty(), "Type the root password first.")];
+                let go = crate::ui_util::gated(ui, &blocked, egui::Button::new("Install key"));
                 if go.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !busy && !self.password.is_empty()) {
                     let (h, pw) = (host.clone(), std::mem::take(&mut self.password));
                     self.run(move || install_key(&h, &pw));
@@ -210,7 +211,8 @@ impl Access {
             ui.add_space(6.0);
             ui.label(RichText::new("3. Test the connection").strong());
             ui.horizontal(|ui| {
-                if ui.add_enabled(!busy && !host.is_empty(), egui::Button::new("Test connection")).clicked() {
+                let blocked = [(busy, "Working…"), (host.is_empty(), "Enter the printer's address in the top bar first.")];
+                if crate::ui_util::gated(ui, &blocked, egui::Button::new("Test connection")).clicked() {
                     let h = host.clone();
                     self.run(move || test(&h));
                 }
@@ -230,7 +232,7 @@ impl Access {
                 Some(Err(e)) => {
                     ui.colored_label(RED, e);
                     let changed = e.contains("IDENTIFICATION HAS CHANGED") || e.contains("host key differs") || e.contains("Host key verification failed");
-                    if changed && ui.add_enabled(!busy, egui::Button::new("Forget old host key")).clicked() {
+                    if changed && crate::ui_util::gated(ui, &[(busy, "Working…")], egui::Button::new("Forget old host key")).clicked() {
                         let h = host.clone();
                         self.run(move || forget_host(&h));
                     }

@@ -208,6 +208,11 @@ pub fn fetch(host: &str) -> Result<PrinterSnapshot> {
     Ok(snap)
 }
 
+/// Printing or paused: the printer list, slots and files are left alone until the print ends.
+pub fn is_busy(state: Option<&str>) -> bool {
+    state.is_some_and(|s| BUSY.contains(&s))
+}
+
 /// `print_stats.state` from Moonraker (port 7125).
 pub fn print_state(host: &str) -> Result<String> {
     let v: Value = reqwest::blocking::Client::builder()

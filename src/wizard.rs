@@ -46,6 +46,8 @@ pub struct Wizard {
     cost_on: bool,
     to_printer: bool,
     overwrite: bool,
+    /// Set by the app each frame: the printer list can't be changed during a print.
+    pub printing: bool,
     pub error: Option<String>,
     pub working: bool,
     cp_running: bool,
@@ -72,6 +74,7 @@ impl Wizard {
             cost_on: false,
             to_printer: true,
             overwrite: false,
+            printing: false,
             error: None,
             working: false,
             cp_running: false,
@@ -225,7 +228,7 @@ impl Wizard {
                     ui.selectable_value(&mut self.m_material, m.clone(), m);
                 }
             });
-            start = ui.add_enabled(!self.m_vendor.trim().is_empty(), egui::Button::new("Start")).clicked();
+            start = crate::ui_util::gated(ui, &[(self.m_vendor.trim().is_empty(), "Enter the manufacturer first.")], egui::Button::new("Start")).clicked();
         });
         if start {
             let r = new_filament::manual(store, &self.m_vendor, &self.m_material, printer);
@@ -239,7 +242,7 @@ impl Wizard {
         ui.horizontal(|ui| {
             ui.label("File");
             ui.add(egui::TextEdit::singleline(&mut self.f_path).hint_text("/path/to/profile.json").desired_width(460.0));
-            if ui.add_enabled(!self.f_path.trim().is_empty(), egui::Button::new("Load")).clicked() {
+            if crate::ui_util::gated(ui, &[(self.f_path.trim().is_empty(), "Enter the path of a profile file first.")], egui::Button::new("Load")).clicked() {
                 load = Some(PathBuf::from(self.f_path.trim()));
             }
         });
@@ -336,8 +339,13 @@ impl Wizard {
         });
 
         ui.separator();
-        ui.checkbox(&mut self.to_printer, "Also add it to the printer's filament list")
-            .on_hover_text("Over SSH. The touchscreen restarts for about half a minute; refused while printing.");
+        let mut to_printer = self.to_printer && !self.printing;
+        if crate::ui_util::gated(ui, &[(self.printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut to_printer, "Also add it to the printer's filament list"))
+            .on_hover_text("Over SSH. The touchscreen restarts for about half a minute.")
+            .changed()
+        {
+            self.to_printer = to_printer;
+        }
         ui.checkbox(&mut self.overwrite, "Replace a preset with the same name (backed up first)");
 
         let valid = new_filament::validate(store, d);
@@ -358,9 +366,11 @@ impl Wizard {
             ui.colored_label(RED, e);
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(valid.is_ok() && !self.working, egui::Button::new("Create preset")).clicked() {
+            let invalid = valid.as_ref().err().map(|e| format!("{e:#}"));
+            let blocked = [(self.working, "Creating…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+            if crate::ui_util::gated(ui, &blocked, egui::Button::new("Create preset")).clicked() {
                 self.error = None;
-                create = Some(Create { draft: d.clone(), to_printer: self.to_printer, overwrite: self.overwrite });
+                create = Some(Create { draft: d.clone(), to_printer: self.to_printer && !self.printing, overwrite: self.overwrite });
             }
             if self.working {
                 ui.spinner();

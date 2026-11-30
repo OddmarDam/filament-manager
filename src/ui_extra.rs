@@ -48,7 +48,7 @@ impl Tidy {
         self.plan_rx = Some(rx);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, host: &str, open: &mut bool) -> Option<TidyRequest> {
+    pub fn show(&mut self, ctx: &egui::Context, host: &str, open: &mut bool, printing: bool) -> Option<TidyRequest> {
         if let Some(rx) = &self.plan_rx {
             if let Ok(r) = rx.try_recv() {
                 self.plan_rx = None;
@@ -105,7 +105,8 @@ impl Tidy {
             ui.separator();
             let nothing = (!self.files || p.files.is_empty() && p.projects.is_empty()) && (!self.logs || p.old_logs.is_empty() && p.big_logs.is_empty());
             ui.horizontal(|ui| {
-                if ui.add_enabled(!nothing && !self.working, egui::Button::new("Tidy now")).clicked() {
+                let blocked = [(self.working, "Tidying…"), (printing, crate::ui_util::PRINTING), (nothing, "Nothing selected to delete.")];
+                if crate::ui_util::gated(ui, &blocked, egui::Button::new("Tidy now")).clicked() {
                     req = Some(TidyRequest { plan: p.clone(), files: self.files, logs: self.logs });
                 }
                 if self.working {
@@ -342,8 +343,8 @@ impl Spools {
         if preset_changed {
             self.fill_from_preset(store);
         }
-        let ok = !self.a.preset.is_empty() && parse_hex(&self.a.color).is_some();
-        if ui.add_enabled(ok, egui::Button::new(format!("Add {} spool(s)", self.a_count))).clicked() {
+        let blocked = [(self.a.preset.is_empty(), "Pick the filament preset first."), (parse_hex(&self.a.color).is_none(), "The colour must be #rrggbb.")];
+        if crate::ui_util::gated(ui, &blocked, egui::Button::new(format!("Add {} spool(s)", self.a_count))).clicked() {
             for _ in 0..self.a_count {
                 let mut s = self.a.clone();
                 s.remaining_g = s.net_g;
@@ -432,7 +433,7 @@ impl Spools {
                     row.col(|ui| {
                         let w = self.weigh.entry(id).or_insert(0.0);
                         ui.add(egui::DragValue::new(w).range(0.0..=20000.0).suffix(" g"));
-                        if ui.add_enabled(*w > 0.0, egui::Button::new("Set").small()).on_hover_text("Weight on the scale, spool included").clicked() {
+                        if crate::ui_util::gated(ui, &[(*w <= 0.0, "Type the weight on the scale first.")], egui::Button::new("Set").small()).on_hover_text("Weight on the scale, spool included").clicked() {
                             s.weigh(*w);
                             *w = 0.0;
                             changed = true;
@@ -441,7 +442,8 @@ impl Spools {
                     row.col(|ui| {
                         let loaded: Vec<crate::printer::Slot> =
                             printer.map(|p| p.slots.iter().filter(|sl| sl.loaded).cloned().collect()).unwrap_or_default();
-                        ui.add_enabled_ui(!self.loading_slot && !s.empty, |ui| {
+                        let printing = crate::printer::is_busy(printer.and_then(|p| p.print_state.as_deref()));
+                        let r = ui.add_enabled_ui(!self.loading_slot && !s.empty && !printing, |ui| {
                             egui::ComboBox::from_id_salt(("to-slot", id)).selected_text("To slot").width(70.0).show_ui(ui, |ui| {
                                 if loaded.is_empty() {
                                     ui.weak("no loaded slots (insert the spool in the CFS first)");
@@ -457,6 +459,11 @@ impl Spools {
                             .response
                             .on_hover_text("Put this spool's preset and colour on a CFS slot. The spool must already be loaded in that slot.");
                         });
+                        if printing {
+                            r.response.on_hover_text("The printer is printing; load the spool into a slot after the print.");
+                        } else if s.empty {
+                            r.response.on_hover_text("This spool is marked used up.");
+                        }
                         if ui.small_button(if s.empty { "Not used up" } else { "Used up" }).clicked() {
                             s.empty = !s.empty;
                             if s.empty {

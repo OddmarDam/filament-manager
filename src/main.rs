@@ -22,6 +22,7 @@ mod model;
 mod printer;
 mod slot_edit;
 mod spoolman;
+mod ui_util;
 mod updater;
 
 /// Small command line for scripted changes; with no arguments the window opens.

@@ -109,7 +109,7 @@ impl Helper {
     }
 
     /// Returns the values to save (and update on the printer if asked).
-    pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, nozzle: &str, on_printer: &dyn Fn(&str) -> bool) -> Option<Save> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, nozzle: &str, on_printer: &dyn Fn(&str) -> bool, printing: bool) -> Option<Save> {
         let mut out = None;
         ui.style_mut().interaction.selectable_labels = false;
         self.slicer = store.slicer;
@@ -228,9 +228,14 @@ impl Helper {
                     ui.colored_label(RED, e.to_string());
                 }
             }
-            ui.checkbox(&mut self.push, "Also update the printer's filament list (touchscreen restarts ~30 s)");
+            let mut push = self.push && !printing;
+            if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
+                self.push = push;
+            }
             ui.horizontal(|ui| {
-                if ui.add_enabled(res.is_ok() && !self.working, egui::Button::new("Save to the preset")).clicked() {
+                let invalid = res.as_ref().err().map(|e| format!("{e:#}"));
+                let blocked = [(self.working, "Saving…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+                if crate::ui_util::gated(ui, &blocked, egui::Button::new("Save to the preset")).clicked() {
                     let (values, summary) = res.as_ref().unwrap().clone();
                     self.pending = Some(Entry {
                         step: self.step,
@@ -242,7 +247,7 @@ impl Helper {
                     self.working = true;
                     self.done = None;
                     self.error = None;
-                    out = Some(Save { name: self.preset.clone(), values, push: self.push });
+                    out = Some(Save { name: self.preset.clone(), values, push: self.push && !printing });
                 }
                 if self.working {
                     ui.spinner();
