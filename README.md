@@ -1,6 +1,6 @@
 # Filament Manager for Creality K2 + CFS
 
-A Linux desktop app (Rust, egui; an untested Windows build too) for keeping filament presets in order between
+A Linux desktop app (Rust, egui; a lightly tested Windows build too) for keeping filament presets in order between
 **Creality Print** or **OrcaSlicer**, the **Creality cloud** and a **K2 / K2 Plus / K2 Pro with CFS**.
 
 Unofficial and not affiliated with Creality. It edits Creality Print preset files and, over root SSH,
@@ -49,7 +49,7 @@ all fits together.
 - Linux with Creality Print 7.x (the flatpak, or a native install using `~/.config/Creality/Creality Print`),
   and/or OrcaSlicer 2.5 (flatpak or `~/.config/OrcaSlicer`). OrcaSlicer 2.5 keeps its system presets in
   binary `.opc` bundles; the app reads the filament presets from them (see `src/orca.rs`).
-- Or Windows with Creality Print 7.x / OrcaSlicer 2.5 in `%APPDATA%` (see below: untested).
+- Or Windows with Creality Print 7.x / OrcaSlicer 2.5 in `%APPDATA%` (see below: lightly tested).
 - A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
 - For the printer list and Tidy: root access turned on in the printer's settings, and your SSH key in
   `/etc/dropbear/authorized_keys` on the printer.
@@ -69,16 +69,17 @@ tools/install-desktop.sh           # optional: menu entry and icon (keep the fol
 
 Built on Ubuntu 22.04, so it runs on most current x86-64 distributions.
 
-### Windows (untested)
+### Windows (lightly tested)
 
 Each release also has `filament-manager-<version>-windows-x86_64.zip`. Unzip it anywhere and run
 `filament-manager.exe`. Reports in the issues are very welcome, working or not.
 
 Caveats:
 
-- **Nobody has run it on a real Windows PC yet.** I have no Windows machine. GitHub's Windows runner
-  compiles it and runs the unit tests, but those don't start the window, open Creality Print's files or
-  talk to a printer. Back up your Creality Print folder yourself before the first run, rather than relying only on
+- **Only tested in a Windows 10 virtual machine.** There it starts, finds Creality Print 7.3 and
+  OrcaSlicer 2.5, creates a filament, copies it to the other slicer and deletes one. Nothing that talks to
+  a printer (CFS slots, printer list, Tidy) has been tried on Windows, and neither have real graphics
+  drivers. Back up your Creality Print folder yourself before the first run, rather than relying only on
   the app's own backups.
 - **The folders are assumed, not checked.** It looks for Creality Print in
   `%APPDATA%\Creality\Creality Print\<version>` and OrcaSlicer in `%APPDATA%\OrcaSlicer`. A portable or
