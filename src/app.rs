@@ -66,6 +66,8 @@ pub enum Job {
     Tidy(TidyRequest),
     /// Copy a user preset to the other slicer.
     Copy(String),
+    /// Clean the printer's filament list in one write: remove these filaments, keep one copy of those.
+    CleanPrinter { remove: Vec<String>, dedupe: Vec<String> },
 }
 
 /// State of the slot editor window.
@@ -264,6 +266,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
+        let mut top_job: Option<Job> = None;
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Slicer");
@@ -355,6 +358,49 @@ impl eframe::App for App {
                         p.map(|p| p.materials.len().to_string()).unwrap_or("?".into()),
                         p.map(|p| p.materials.iter().filter(|m| m.is_user()).count().to_string()).unwrap_or("?".into()),
                     ));
+                    if let Some(p) = p {
+                        let dups = crate::printer_db::duplicated_names(p.materials.iter().map(|m| m.name.clone()));
+                        if !dups.is_empty() {
+                            let extra = dups.iter().map(|n| p.materials.iter().filter(|m| &m.name == n).count() - 1).sum::<usize>();
+                            let confirm_id = egui::Id::NULL.with("confirm-dedupe");
+                            let busy = (self.job_rx.is_some(), BUSY);
+                            let printing = (crate::printer::is_busy(p.print_state.as_deref()), PRINTING);
+                            let label = format!("Remove {extra} duplicate{}…", if extra == 1 { "" } else { "s" });
+                            if gated(ui, &[busy, printing], egui::Button::new(label))
+                                .on_hover_text(format!("{} filaments are on the printer's list more than once. Keeps one copy (the newest) of each.", dups.len()))
+                                .clicked()
+                            {
+                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
+                            }
+                            if ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
+                                let mut open = true;
+                                egui::Window::new("Remove duplicates").collapsible(false).open(&mut open).show(ui.ctx(), |ui| {
+                                    ui.label(format!(
+                                        "Keep one copy of each of these {} filaments on the printer's list and remove the other {extra} entries:",
+                                        dups.len()
+                                    ));
+                                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                                        for n in &dups {
+                                            ui.small(format!("{n} (×{})", p.materials.iter().filter(|m| &m.name == n).count()));
+                                        }
+                                    });
+                                    ui.small("The list is backed up first. The touchscreen restarts once (about 30 s). Needs root SSH (Printer access).");
+                                    ui.horizontal(|ui| {
+                                        if gated(ui, &[busy, printing], egui::Button::new("Remove duplicates")).clicked() {
+                                            top_job = Some(Job::CleanPrinter { remove: vec![], dedupe: dups.clone() });
+                                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                        }
+                                    });
+                                });
+                                if !open {
+                                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                }
+                            }
+                        }
+                    }
                 }
             });
             for e in &self.errors {
@@ -365,6 +411,9 @@ impl eframe::App for App {
             }
         });
 
+        if let Some(j) = top_job {
+            self.run_job(j);
+        }
         let mut open_editor: Option<Slot> = None;
         egui::Panel::left("cfs").resizable(true).default_size(270.0).min_size(230.0).show(ui, |ui| {
             ui.heading("CFS");
@@ -685,6 +734,42 @@ impl App {
 
         if let Some(snap) = &d.printer {
             ui.strong(format!("Printer entries ({})", r.printer.len()));
+            let busy = (self.job_rx.is_some(), BUSY);
+            let printing = (self.printing(), PRINTING);
+            let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
+            let pname = r.printer.first().map(|&i| snap.materials[i].name.clone()).unwrap_or_default();
+            if !r.printer.is_empty() {
+                let confirm_id = egui::Id::NULL.with(("confirm-remove-printer", &pname));
+                ui.horizontal(|ui| {
+                    if r.printer.len() > 1
+                        && gated(ui, &[busy, printing, no_host], egui::Button::new("Keep one copy"))
+                            .on_hover_text(format!("Remove the other {} copies of \"{pname}\" from the printer's list (keeps the newest). The touchscreen restarts once.", r.printer.len() - 1))
+                            .clicked()
+                    {
+                        job = Some(Job::CleanPrinter { remove: vec![], dedupe: vec![pname.clone()] });
+                    }
+                    if r.local.is_none() && gated(ui, &[busy, printing, no_host], egui::Button::new("Remove from printer…")).clicked() {
+                        ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
+                    }
+                });
+                if ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
+                    ui.group(|ui| {
+                        ui.label(format!("Remove \"{pname}\" ({} entr{}) from the printer's list? The list is backed up first.", r.printer.len(), if r.printer.len() == 1 { "y" } else { "ies" }));
+                        if !r.slots.is_empty() {
+                            ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
+                        }
+                        ui.horizontal(|ui| {
+                            if gated(ui, &[busy, printing, no_host], egui::Button::new("Remove")).clicked() {
+                                job = Some(Job::CleanPrinter { remove: vec![pname.clone()], dedupe: vec![] });
+                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                            }
+                        });
+                    });
+                }
+            }
             for m in model::printer_entries(snap, r) {
                 ui.small(format!(
                     "{} · base {} · PA {} · {} °C · {}",
@@ -1050,6 +1135,7 @@ impl App {
                         Ok(msg)
                     }
                     Job::Tidy(t) => crate::printer_tidy::apply(&host, &t.plan, t.files, t.logs),
+                    Job::CleanPrinter { remove, dedupe } => crate::printer_db::clean_list(&host, &remove, &dedupe),
                     Job::Copy(name) => {
                         let to = slicer.other().load()?;
                         let existed = to.user.iter().any(|p| p.name == name);

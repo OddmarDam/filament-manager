@@ -304,6 +304,64 @@ pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name
     }
 }
 
+/// Take entries out of the list: every entry named in `remove`, and for each name in `dedupe` all
+/// but the last copy (the newest; the printer appends). Returns how many entries went.
+pub fn prune(db: &mut Value, remove: &[String], dedupe: &[String]) -> usize {
+    let Some(l) = db.pointer_mut("/result/list").and_then(Value::as_array_mut) else { return 0 };
+    let name_of = |m: &Value| m.pointer("/base/name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let names: Vec<String> = l.iter().map(name_of).collect();
+    let before = l.len();
+    let mut i = 0;
+    l.retain(|_| {
+        let n = &names[i];
+        let later_copy = names[i + 1..].contains(n);
+        i += 1;
+        !(remove.contains(n) || (dedupe.contains(n) && later_copy))
+    });
+    let n = l.len();
+    db["result"]["count"] = json!(n);
+    before - n
+}
+
+/// Names that appear more than once on the printer's list.
+pub fn duplicated_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for n in names {
+        *seen.entry(n).or_default() += 1;
+    }
+    seen.into_iter().filter(|(_, c)| *c > 1).map(|(n, _)| n).collect()
+}
+
+/// Clean the printer's list in one write (one touchscreen restart): remove the filaments in
+/// `remove` and keep only one copy of those in `dedupe`.
+pub fn clean_list(host: &str, remove: &[String], dedupe: &[String]) -> Result<String> {
+    let mut db = read(host)?;
+    let removed = prune(&mut db, remove, dedupe);
+    if removed == 0 {
+        return Ok("Nothing to remove: the printer's list already matches.".into());
+    }
+    let want = list(&db).len();
+    let mut options = read_options(host)?;
+    let options_changed = options.as_mut().is_some_and(|o| remove.iter().fold(false, |c, n| options_remove(o, n) || c));
+    let bdir = write(host, &db, if options_changed { options.as_ref() } else { None })?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if let Ok(snap) = crate::printer::fetch(host) {
+            if snap.materials.len() == want {
+                return Ok(format!(
+                    "Removed {removed} entr{} from the printer's list ({want} left). Old list backed up in {}",
+                    if removed == 1 { "y" } else { "ies" },
+                    bdir.display()
+                ));
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(anyhow!("wrote the list, but the printer didn't show {want} entries within 2 minutes; backup in {}", bdir.display()));
+        }
+    }
+}
+
 /// Remove every entry with this name from the printer's list and wait until it's gone.
 pub fn remove_filament(host: &str, name: &str) -> Result<String> {
     let mut db = read(host)?;
@@ -421,5 +479,17 @@ mod live {
         for k in ["nozzle_temperature", "pressure_advance", "textured_plate_temp", "filament_flow_ratio"] {
             println!("{k}: built {} / on printer {}", e["kvParam"][k], on_printer["kvParam"][k]);
         }
+    }
+
+    #[test]
+    fn prune_keeps_last_copy() {
+        let e = |n: &str, u: &str| json!({"base": {"name": n}, "userMaterial": u});
+        let mut db = json!({"result": {"count": 6, "list": [e("Stone PLA", "a-1"), e("Generic PLA", ""), e("Stone PLA", "a-2"), e("Old", "b"), e("Stone PLA", "a-3"), e("Old", "b-2")]}});
+        let names: Vec<String> = list(&db).iter().map(|m| m["base"]["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(duplicated_names(names), vec!["Old", "Stone PLA"]);
+        assert_eq!(prune(&mut db, &["Old".into()], &["Stone PLA".into()]), 4);
+        assert_eq!(db["result"]["count"], 2);
+        assert_eq!(db["result"]["list"], json!([e("Generic PLA", ""), e("Stone PLA", "a-3")]));
+        assert_eq!(prune(&mut db, &[], &["Stone PLA".into()]), 0);
     }
 }
