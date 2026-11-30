@@ -34,7 +34,8 @@ const EXE: &str = "filament-manager";
 #[derive(Debug, Clone)]
 pub struct Update {
     pub version: String,
-    pub notes: String,
+    /// (version, notes) of every release newer than this one, newest first.
+    pub notes: Vec<(String, String)>,
     pub page: String,
     archive: String,
     checksum: String,
@@ -45,7 +46,11 @@ struct Release {
     tag_name: String,
     html_url: String,
     #[serde(default)]
-    body: String,
+    body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<Asset>,
 }
@@ -70,30 +75,96 @@ fn client(timeout: u64) -> Result<reqwest::blocking::Client> {
         .build()?)
 }
 
-/// The newer release for this platform, if there is one.
+/// The newest release, with the notes of every release since this version, if it is newer.
 pub fn check() -> Result<Option<Update>> {
-    let r: Release = client(15)?
-        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+    newer(releases()?, CURRENT)
+}
+
+fn releases() -> Result<Vec<Release>> {
+    let r: Vec<Release> = client(15)?
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
         .header("Accept", "application/vnd.github+json")
         .send()?
         .error_for_status()
-        .context("asking GitHub for the latest release")?
+        .context("asking GitHub for the releases")?
         .json()?;
-    newer(r, CURRENT)
+    Ok(r)
 }
 
-fn newer(r: Release, current: &str) -> Result<Option<Update>> {
-    let latest = parse_version(&r.tag_name).ok_or_else(|| anyhow!("unexpected release tag {}", r.tag_name))?;
+fn newer(releases: Vec<Release>, current: &str) -> Result<Option<Update>> {
     let current = parse_version(current).ok_or_else(|| anyhow!("unexpected version {current}"))?;
-    if latest <= current {
-        return Ok(None);
-    }
+    // Published releases only; drafts and pre-releases are never offered.
+    let mut newer: Vec<((u32, u32, u32), Release)> = releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| Some((parse_version(&r.tag_name)?, r)))
+        .filter(|(v, _)| *v > current)
+        .collect();
+    newer.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
+    let Some((_, r)) = newer.first() else { return Ok(None) };
     let name = format!("filament-manager-{}-{PLATFORM}.{EXT}", r.tag_name);
     let url = |n: &str| r.assets.iter().find(|a| a.name == n).map(|a| a.browser_download_url.clone());
     let (Some(archive), Some(checksum)) = (url(&name), url(&format!("{name}.sha256"))) else {
         bail!("{} has no {name} download yet; try again later", r.tag_name);
     };
-    Ok(Some(Update { version: r.tag_name, notes: r.body, page: r.html_url, archive, checksum }))
+    let (version, page) = (r.tag_name.clone(), r.html_url.clone());
+    let notes = newer.into_iter().map(|(_, r)| (r.tag_name, r.body.unwrap_or_default())).collect();
+    Ok(Some(Update { version, notes, page, archive, checksum }))
+}
+
+/// Draws GitHub release notes: headings, bullets and tables, with the Markdown marks taken out.
+fn notes_ui(ui: &mut egui::Ui, md: &str) {
+    for line in md.lines() {
+        let t = line.trim_end();
+        if t.trim().is_empty() {
+            ui.add_space(4.0);
+        } else if let Some(h) = t.strip_prefix('#') {
+            ui.label(RichText::new(inline(h.trim_start_matches('#').trim())).strong());
+        } else if t.starts_with('|') {
+            let cells: Vec<String> = t.trim_matches('|').split('|').map(|c| inline(c.trim())).collect();
+            if !cells.iter().all(|c| c.chars().all(|ch| ch == '-' || ch == ':')) {
+                ui.label(cells.into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(": "));
+            }
+        } else {
+            let indent = t.len() - t.trim_start().len();
+            let body = t.trim_start();
+            match body.strip_prefix("- ").or_else(|| body.strip_prefix("* ")) {
+                Some(item) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(8.0 + indent as f32 * 4.0);
+                        ui.label(format!("•  {}", inline(item)));
+                    });
+                }
+                None => {
+                    ui.label(inline(body));
+                }
+            }
+        }
+    }
+}
+
+/// `**bold**`, `` `code` ``, `*em*` and `[text](url)` → plain text (release notes don't use a
+/// literal `*`).
+fn inline(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        let tail = &rest[i..];
+        let link = tail.find("](").and_then(|j| tail[j..].find(')').map(|k| (j, j + k)));
+        match link {
+            Some((j, k)) => {
+                out.push_str(&rest[..i]);
+                out.push_str(&tail[1..j]);
+                rest = &tail[k + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=i]);
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace(['*', '`'], "")
 }
 
 /// Why this copy can't update itself, if it can't.
@@ -301,9 +372,17 @@ impl Updater {
                 return;
             };
             ui.separator();
-            ui.label(RichText::new(format!("{} is available", u.version)).strong());
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                ui.label(&u.notes);
+            ui.label(RichText::new(format!("{} is available", u.version)).strong().size(16.0));
+            if u.notes.len() > 1 {
+                ui.weak(format!("{} releases since yours; what changed in each:", u.notes.len()));
+            }
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (v, body) in &u.notes {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(v).strong().size(15.0));
+                    notes_ui(ui, body);
+                    ui.separator();
+                }
             });
             ui.horizontal(|ui| {
                 let why = cannot_install();
@@ -332,7 +411,9 @@ mod tests {
         Release {
             tag_name: tag.into(),
             html_url: format!("https://example/{tag}"),
-            body: "notes".into(),
+            body: Some(format!("notes {tag}")),
+            draft: false,
+            prerelease: false,
             assets: assets.iter().map(|n| Asset { name: n.to_string(), browser_download_url: format!("https://dl/{n}") }).collect(),
         }
     }
@@ -346,16 +427,41 @@ mod tests {
         assert!(parse_version("v0.1.10") > parse_version("v0.1.9"));
     }
 
+    fn files(tag: &str) -> [String; 2] {
+        let name = format!("filament-manager-{tag}-{PLATFORM}.{EXT}");
+        [name.clone(), format!("{name}.sha256")]
+    }
+
     #[test]
-    fn offers_only_newer_with_this_platforms_download() {
-        let name = format!("filament-manager-v0.1.4-{PLATFORM}.{EXT}");
-        let sha = format!("{name}.sha256");
-        let u = newer(release("v0.1.4", &[&name, &sha]), "0.1.3").unwrap().unwrap();
-        assert_eq!(u.version, "v0.1.4");
-        assert!(u.archive.ends_with(&name) && u.checksum.ends_with(&sha));
-        assert!(newer(release("v0.1.3", &[&name, &sha]), "0.1.3").unwrap().is_none());
-        assert!(newer(release("v0.1.2", &[]), "0.1.3").unwrap().is_none());
-        assert!(newer(release("v0.1.4", &[&name]), "0.1.3").is_err(), "no checksum file → don't offer it");
+    fn offers_the_newest_with_notes_since_this_version() {
+        let [a, b] = files("v0.1.5");
+        let mut draft = release("v0.2.0", &[&a, &b]);
+        draft.draft = true;
+        let mut pre = release("v0.1.6", &[&a, &b]);
+        pre.prerelease = true;
+        let list = vec![draft, pre, release("v0.1.4", &[]), release("v0.1.5", &[&a, &b]), release("v0.1.3", &[]), release("v0.1.2", &[])];
+        let u = newer(list, "0.1.3").unwrap().unwrap();
+        assert_eq!(u.version, "v0.1.5");
+        assert!(u.archive.ends_with(&a) && u.checksum.ends_with(&b));
+        let versions: Vec<&str> = u.notes.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(versions, ["v0.1.5", "v0.1.4"]);
+        assert_eq!(u.notes[1].1, "notes v0.1.4");
+    }
+
+    #[test]
+    fn nothing_newer_or_no_download() {
+        let [a, b] = files("v0.1.3");
+        assert!(newer(vec![release("v0.1.3", &[&a, &b]), release("v0.1.2", &[])], "0.1.3").unwrap().is_none());
+        assert!(newer(vec![], "0.1.3").unwrap().is_none());
+        let [a, _] = files("v0.1.4");
+        assert!(newer(vec![release("v0.1.4", &[&a])], "0.1.3").is_err(), "no checksum file → don't offer it");
+    }
+
+    #[test]
+    fn markdown_to_plain() {
+        assert_eq!(inline("**Printer access…** in the [README](https://x/y#z), `ssh -i`"), "Printer access… in the README, ssh -i");
+        assert_eq!(inline("a [b] c"), "a [b] c");
+        assert_eq!(inline("choose *More info → Run anyway*"), "choose More info → Run anyway");
     }
 
     #[test]
@@ -397,5 +503,14 @@ mod tests {
             z.finish().unwrap();
         }
         assert_eq!(extract(buf.get_ref()).unwrap(), b"program");
+    }
+
+    /// Live: what a v0.1.0 user would be offered today.
+    #[test]
+    #[ignore]
+    fn live_releases_from_v010() {
+        let u = newer(releases().unwrap(), "0.1.0").unwrap().expect("newer releases exist");
+        println!("offer {} ({}), notes from {:?}", u.version, u.archive, u.notes.iter().map(|n| &n.0).collect::<Vec<_>>());
+        assert!(u.notes.iter().all(|(_, b)| !b.is_empty()));
     }
 }
