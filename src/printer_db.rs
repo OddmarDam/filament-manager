@@ -6,14 +6,25 @@
 //! Entries without a `userMaterial` path work when Creality Print is logged out.
 //! Uses one shared SSH connection: network intrusion prevention (e.g. UniFi IPS) can flag many
 //! short SSH sessions as a scan and block port 22 for a while.
+//!
+//! The touchscreen's brand → type → name menus come from `material_option.json` next to it
+//! (`{"Generic": {"PLA": "Generic PLA\nGeneric PLA-CF"}, ...}`, names joined by newlines). A filament
+//! gets its own brand on the screen and on a CFS slot when its entry has that brand and the
+//! option file lists it (found by k2-custom-filament-brands, github.com/biycash).
 
-use crate::cp_store::{CpStore, first_str};
+use crate::cp_store::{CpStore, Json, first_str};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 pub const DB: &str = "/mnt/UDISK/creality/userdata/box/material_database.json";
+pub const OPTIONS: &str = "/mnt/UDISK/creality/userdata/box/material_option.json";
+/// First id for entries with their own brand. Creality's ids are five digits up to the 29000s;
+/// k2-custom-filament-brands counts up from 90001, so this stays clear of both.
+const FIRST_OWN_ID: u32 = 95001;
+/// Brands the firmware ships; never dropped from the option file.
+const STOCK_BRANDS: &[&str] = &["Creality", "Generic"];
 /// Printer settings copied from Creality's own Generic entry, not from the preset.
 const SKIP: &[&str] = &["compatible_printers", "compatible_printers_condition", "compatible_prints", "compatible_prints_condition", "inherits"];
 
@@ -70,7 +81,65 @@ fn val(v: &Value) -> String {
     }
 }
 
-/// A printer entry for a Creality Print preset, modelled on the "Generic <type>" entry.
+/// The printer brand for a preset: its `filament_vendor`, or "Generic" without one.
+pub fn brand_of(eff: &Json) -> String {
+    first_str(eff.get("filament_vendor")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Generic".into())
+}
+
+/// Id for an entry with its own brand: the one it already has, else the next free one from
+/// `FIRST_OWN_ID`. Generic entries share their Generic parent's id instead.
+fn own_id(db: &Value, name: &str) -> String {
+    let id_of = |m: &Value| m.pointer("/base/id").and_then(Value::as_str).and_then(|s| s.parse::<u32>().ok());
+    let existing = list(db)
+        .iter()
+        .filter(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(name))
+        .filter_map(id_of)
+        .find(|&n| n >= FIRST_OWN_ID);
+    let n = existing.unwrap_or_else(|| list(db).iter().filter_map(id_of).filter(|&n| n >= FIRST_OWN_ID).max().map_or(FIRST_OWN_ID, |n| n + 1));
+    format!("{n:05}")
+}
+
+fn option_names(v: &Value) -> Vec<String> {
+    v.as_str().unwrap_or_default().split('\n').filter(|n| !n.is_empty()).map(String::from).collect()
+}
+
+/// Take `name` out of every brand → type list. Lists left empty go, and so do brands left empty
+/// unless the firmware ships them. Returns true if anything changed.
+pub fn options_remove(opt: &mut Value, name: &str) -> bool {
+    let Some(brands) = opt.as_object_mut() else { return false };
+    let mut changed = false;
+    for types in brands.values_mut() {
+        let Some(types) = types.as_object_mut() else { continue };
+        for v in types.values_mut() {
+            let names = option_names(v);
+            if names.iter().any(|n| n == name) {
+                *v = json!(names.into_iter().filter(|n| n != name).collect::<Vec<_>>().join("\n"));
+                changed = true;
+            }
+        }
+        types.retain(|_, v| !option_names(v).is_empty());
+    }
+    brands.retain(|b, t| STOCK_BRANDS.contains(&b.as_str()) || t.as_object().is_some_and(|t| !t.is_empty()));
+    changed
+}
+
+/// List `name` under `brand` → `mtype` (once), creating the brand and type as needed.
+pub fn options_add(opt: &mut Value, brand: &str, mtype: &str, name: &str) {
+    let Some(brands) = opt.as_object_mut() else { return };
+    let types = brands.entry(brand).or_insert_with(|| json!({}));
+    if !types.is_object() {
+        *types = json!({});
+    }
+    let v = types.as_object_mut().unwrap().entry(mtype).or_insert_with(|| json!(""));
+    let mut names = option_names(v);
+    if !names.iter().any(|n| n == name) {
+        names.push(name.to_string());
+    }
+    *v = json!(names.join("\n"));
+}
+
+/// A printer entry for a Creality Print preset, modelled on the "Generic <type>" entry, with the
+/// preset's own brand.
 pub fn entry_from_preset(store: &CpStore, preset_name: &str, display_name: &str, color: &str, db: &Value) -> Result<Value> {
     let p = store.find(preset_name).ok_or_else(|| anyhow!("preset {preset_name} not found"))?;
     let eff = store.resolve(p);
@@ -93,8 +162,12 @@ pub fn entry_from_preset(store: &CpStore, preset_name: &str, display_name: &str,
     let mut base = generic["base"].as_object().cloned().unwrap_or_default();
     base.remove("mixColorInfoList");
     base.remove("alias");
+    let brand = brand_of(&eff);
+    if brand != "Generic" {
+        base.insert("id".into(), json!(own_id(db, display_name)));
+    }
     base.insert("name".into(), json!(display_name));
-    base.insert("brand".into(), json!("Generic"));
+    base.insert("brand".into(), json!(brand));
     base.insert("meterialType".into(), json!(mtype));
     base.insert("colors".into(), json!([color]));
     base.insert("density".into(), json!(num("filament_density", 1.24)));
@@ -132,24 +205,49 @@ pub fn upsert(db: &mut Value, entry: Value) -> bool {
     replaced
 }
 
+/// The touchscreen's brand → type → names list, or None if the firmware has no such file.
+pub fn read_options(host: &str) -> Result<Option<Value>> {
+    let text = ssh(host, &format!("if [ -f {OPTIONS} ]; then cat {OPTIONS}; fi"), None)?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_str(&text).context("printer material_option.json is not valid JSON")?;
+    if !v.is_object() {
+        return Err(anyhow!("printer material_option.json is not a JSON object"));
+    }
+    Ok(Some(v))
+}
+
 /// Back up locally, upload, swap in, restart Creality's services. Refuses during a print.
-pub fn write(host: &str, db: &Value) -> Result<std::path::PathBuf> {
+/// `options` is written alongside the material list when given.
+pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::path::PathBuf> {
     let state = crate::printer::print_state(host)?;
     if state == "printing" || state == "paused" {
         return Err(anyhow!("printer is {state}; not restarting its services now"));
     }
-    let current = ssh(host, &format!("cat {DB}"), None)?;
-    let bdir = crate::backup::new_dir("printer-db")?;
-    crate::backup::write_text(&bdir, "material_database.json", &current)?;
-
-    let text = serde_json::to_string_pretty(db)?;
-    let sum = format!("{:x}", md5::compute(text.as_bytes()));
-    let got = ssh(host, &format!("cat > {DB}.new && md5sum {DB}.new"), Some(text.as_bytes()))?;
-    if !got.starts_with(&sum) {
-        ssh(host, &format!("rm -f {DB}.new"), None).ok();
-        return Err(anyhow!("upload check failed; nothing changed"));
+    let mut files = vec![(DB, serde_json::to_string_pretty(db)?)];
+    if let Some(o) = options {
+        files.push((OPTIONS, serde_json::to_string_pretty(o)?));
     }
-    ssh(host, &format!("mv {DB}.new {DB} && sync && /etc/init.d/app restart"), None)?;
+    let bdir = crate::backup::new_dir("printer-db")?;
+    for (path, _) in &files {
+        let current = ssh(host, &format!("cat {path}"), None)?;
+        crate::backup::write_text(&bdir, path.rsplit('/').next().unwrap(), &current)?;
+    }
+
+    let mut uploaded = Vec::new();
+    for (path, text) in &files {
+        let sum = format!("{:x}", md5::compute(text.as_bytes()));
+        let got = ssh(host, &format!("cat > {path}.new && md5sum {path}.new"), Some(text.as_bytes()));
+        uploaded.push(*path);
+        if !got.as_deref().is_ok_and(|g| g.starts_with(&sum)) {
+            let rm = uploaded.iter().map(|p| format!("{p}.new")).collect::<Vec<_>>().join(" ");
+            ssh(host, &format!("rm -f {rm}"), None).ok();
+            return Err(anyhow!("upload check failed for {path}; nothing changed"));
+        }
+    }
+    let swap = files.iter().map(|(p, _)| format!("mv {p}.new {p}")).collect::<Vec<_>>().join(" && ");
+    ssh(host, &format!("{swap} && sync && /etc/init.d/app restart"), None)?;
     Ok(bdir)
 }
 
@@ -160,8 +258,24 @@ pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name
     let has = |n: &str| list(&db).iter().any(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(n));
     let display_name = if !has(display_name) && has(preset_name) { preset_name } else { display_name };
     let entry = entry_from_preset(store, preset_name, display_name, color, &db)?;
+    let brand = entry.pointer("/base/brand").and_then(Value::as_str).unwrap_or("Generic").to_string();
+    let mtype = entry.pointer("/base/meterialType").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut options = read_options(host)?;
+    match options.as_mut() {
+        Some(o) => {
+            // The name moves if the brand or type changed since it was last added.
+            options_remove(o, display_name);
+            options_add(o, &brand, &mtype, display_name);
+        }
+        None if brand != "Generic" => {
+            return Err(anyhow!(
+                "this printer has no {OPTIONS}, so it can't show the brand \"{brand}\"; set the preset's vendor to Generic"
+            ));
+        }
+        None => {}
+    }
     let replaced = upsert(&mut db, entry);
-    let bdir = write(host, &db)?;
+    let bdir = write(host, &db, options.as_ref())?;
     // Services take ~20-60 s to come back.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
@@ -169,7 +283,7 @@ pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name
         if let Ok(snap) = crate::printer::fetch(host) {
             if snap.materials.iter().any(|m| m.name == display_name) {
                 return Ok(format!(
-                    "{} \"{display_name}\" on the printer ({} materials). Old list backed up in {}",
+                    "{} \"{display_name}\" (brand {brand}) on the printer ({} materials). Old list backed up in {}",
                     if replaced { "Updated" } else { "Added" },
                     snap.materials.len(),
                     bdir.display()
@@ -194,7 +308,9 @@ pub fn remove_filament(host: &str, name: &str) -> Result<String> {
     }
     let n = l.len();
     db["result"]["count"] = json!(n);
-    let bdir = write(host, &db)?;
+    let mut options = read_options(host)?;
+    let options_changed = options.as_mut().is_some_and(|o| options_remove(o, name));
+    let bdir = write(host, &db, if options_changed { options.as_ref() } else { None })?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -228,7 +344,9 @@ mod tests {
         let mut db = printer_db();
         let e = entry_from_preset(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db).unwrap();
         assert_eq!(e.pointer("/base/name").unwrap(), "Anycubic PLA Basic");
-        assert_eq!(e.pointer("/base/id").unwrap(), "00001");
+        // Its own brand and an id of its own, not Generic PLA's 00001.
+        assert_eq!(e.pointer("/base/brand").unwrap(), "Anycubic");
+        assert_eq!(e.pointer("/base/id").unwrap(), "95001");
         assert!(e.get("userMaterial").is_none());
         assert_eq!(e.pointer("/kvParam/filament_vendor").unwrap(), "Anycubic");
         // Same keys as the Generic PLA entry.
@@ -241,6 +359,41 @@ mod tests {
         assert_eq!(db["result"]["count"], 99);
         assert!(upsert(&mut db, e));
         assert_eq!(db["result"]["count"], 99);
+
+        // Built again, it keeps its id; another brand's filament gets the next one.
+        let again = entry_from_preset(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db).unwrap();
+        assert_eq!(again.pointer("/base/id").unwrap(), "95001");
+        let elegoo = entry_from_preset(&store, "Elegoo PLA", "Elegoo PLA", "#ffffff", &db).unwrap();
+        assert_eq!(elegoo.pointer("/base/brand").unwrap(), "ELEGOO");
+        assert_eq!(elegoo.pointer("/base/id").unwrap(), "95002");
+    }
+
+    #[test]
+    fn generic_vendor_keeps_generic_id() {
+        let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
+        let db = printer_db();
+        let e = entry_from_preset(&store, "Generic PLA @Creality K2 Pro 0.4 nozzle - Copy(1)", "My PLA", "#000000", &db).unwrap();
+        assert_eq!(e.pointer("/base/brand").unwrap(), "Generic");
+        assert_eq!(e.pointer("/base/id").unwrap(), "00001");
+    }
+
+    #[test]
+    fn option_lists() {
+        let mut o = json!({"Creality": {"PLA": "Hyper PLA\nCR-PLA"}, "Generic": {"PLA": "Generic PLA"}});
+        options_add(&mut o, "Anycubic", "PLA", "Anycubic PLA Basic");
+        options_add(&mut o, "Anycubic", "PLA", "Anycubic PLA Basic");
+        options_add(&mut o, "Anycubic", "PETG", "Anycubic PETG");
+        options_add(&mut o, "Generic", "PLA", "My PLA");
+        assert_eq!(o["Anycubic"], json!({"PLA": "Anycubic PLA Basic", "PETG": "Anycubic PETG"}));
+        assert_eq!(o["Generic"]["PLA"], "Generic PLA\nMy PLA");
+
+        assert!(options_remove(&mut o, "Anycubic PLA Basic"));
+        assert_eq!(o["Anycubic"], json!({"PETG": "Anycubic PETG"}));
+        assert!(options_remove(&mut o, "Anycubic PETG"));
+        assert!(o.get("Anycubic").is_none(), "an empty own brand goes");
+        assert!(!options_remove(&mut o, "not there"));
+        assert_eq!(o["Creality"]["PLA"], "Hyper PLA\nCR-PLA");
+        assert_eq!(o["Generic"]["PLA"], "Generic PLA\nMy PLA");
     }
 }
 
