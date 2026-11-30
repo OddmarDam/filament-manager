@@ -76,7 +76,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let options = eframe::NativeOptions {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Filament Manager")
             .with_app_id("filament-manager")
@@ -86,5 +87,14 @@ fn main() -> eframe::Result {
             ),
         ..Default::default()
     };
+    // egui-wgpu asks wgpu for its OpenGL backend as well as DX12/Vulkan. On Windows that makes
+    // wgpu create a WGL context at startup just to list OpenGL adapters, which loads the GPU
+    // vendor's OpenGL driver even though DX12 ends up drawing. Old Intel drivers crash inside
+    // it (ig9icd64.dll, issue #1), so leave OpenGL out unless WGPU_BACKEND asks for it.
+    #[cfg(windows)]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        use eframe::wgpu::Backends;
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::VULKAN);
+    }
     eframe::run_native("Filament Manager", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }
