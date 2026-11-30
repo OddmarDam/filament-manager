@@ -15,3 +15,19 @@
   `GIT_COMMITTER_EMAIL` and `--author` to the noreply address too (`git log -1 --format='%ae %ce'`).
 - On 2026-11-30 the commits after v0.1.1 (v0.1.2 and the `custom-brands` branch) were rewritten because
   they carried a personal address; GitHub, the NAS `public` branch and the v0.1.2 tag were force-pushed.
+
+## Releasing
+
+1. Bump the version in `Cargo.toml` (and `Cargo.lock` via `cargo build`), commit on `public` (noreply
+   address) and `main`, push `public:main` to GitHub and wait for CI to pass.
+2. Tag on `public` with the noreply tagger (`GIT_COMMITTER_EMAIL=… git -c user.email=… tag -a vX.Y.Z`)
+   and push the tag to GitHub. CI builds the downloads and makes a **draft** release.
+3. **Sign it:** `tools/sign-release.sh vX.Y.Z`. It checks the downloads, signs each one with the
+   release key and uploads the `.sig` files. The updater refuses a release without valid signatures.
+4. Add the release notes and publish (`gh release edit vX.Y.Z --notes-file … --draft=false --latest`).
+
+The release signing key is `~/.config/filament-manager-release/release_key` on Oddmar's Linux PC
+(made 2026-11-30; its public half is `assets/release-signing.pub`, built into the app). **Never put
+the private key on GitHub, not even as an Actions secret**: anyone who could change the workflow
+could then sign a release. Release from a machine that has the key. If the key is lost, updates
+stop working: users have to download one release by hand that carries a new public key.
