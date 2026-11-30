@@ -3,6 +3,9 @@
 #
 #   tools/sign-release.sh v0.1.4
 #
+# The key has a passphrase: ssh-keygen asks for it once per package (twice per release). Or load it
+# into the agent first (`ssh-add <key>`) and run with FM_RELEASE_KEY=<key>.pub to be asked once.
+#
 # Run it on the machine that holds the release key, after CI has built the draft release and
 # before publishing it. It downloads the packages, checks them against their .sha256 files, signs
 # each one with `ssh-keygen -Y sign`, checks the signatures against assets/release-signing.pub
@@ -18,9 +21,11 @@ REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
 PUB="$REPO_DIR/assets/release-signing.pub"
 [ -f "$KEY" ] || { echo "no release key at $KEY (set FM_RELEASE_KEY)" >&2; exit 1; }
 
-# The key on disk must be the one the app trusts.
-if [ "$(ssh-keygen -y -f "$KEY" | cut -d' ' -f1,2)" != "$(cut -d' ' -f1,2 "$PUB")" ]; then
-    echo "$KEY is not the key in $PUB" >&2
+# The key on disk must be the one the app trusts (read from the .pub, so the passphrase is only
+# asked for when signing; each signature is also checked against $PUB below).
+case "$KEY" in *.pub) KEYPUB=$KEY ;; *) KEYPUB=$KEY.pub ;; esac
+if [ "$(cut -d' ' -f1,2 "$KEYPUB")" != "$(cut -d' ' -f1,2 "$PUB")" ]; then
+    echo "$KEYPUB is not the key in $PUB" >&2
     exit 1
 fi
 
