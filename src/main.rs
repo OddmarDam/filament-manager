@@ -20,6 +20,7 @@ mod cloud;
 mod cp_store;
 mod model;
 mod printer;
+mod sim;
 mod slot_edit;
 mod spoolman;
 mod ui_util;

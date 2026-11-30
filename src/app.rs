@@ -350,6 +350,10 @@ impl eframe::App for App {
                 }
                 if let Some(d) = &self.data {
                     ui.separator();
+                    if let Some(dir) = crate::sim::dir() {
+                        ui.colored_label(Color32::from_rgb(0xd0, 0x80, 0x00), RichText::new("SIMULATED PRINTER").strong())
+                            .on_hover_text(format!("FM_SIMULATE is set: printer reads and writes go to {}, not to a printer.", dir.display()));
+                    }
                     let p = d.printer.as_ref();
                     ui.label(format!(
                         "{} local · {} cloud · printer {} ({} user)",

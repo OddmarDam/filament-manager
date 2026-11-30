@@ -29,6 +29,9 @@ const STOCK_BRANDS: &[&str] = &["Creality", "Generic"];
 const SKIP: &[&str] = &["compatible_printers", "compatible_printers_condition", "compatible_prints", "compatible_prints_condition", "inherits"];
 
 pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String> {
+    if crate::sim::dir().is_some() {
+        return Err(anyhow!("simulated printer (FM_SIMULATE): no SSH"));
+    }
     let mut c = Command::new("ssh");
     c.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR"]);
     // Windows' OpenSSH has no connection sharing, so there every call is its own connection.
@@ -69,7 +72,10 @@ pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String>
 }
 
 pub fn read(host: &str) -> Result<Value> {
-    let text = ssh(host, &format!("cat {DB}"), None)?;
+    let text = match crate::sim::dir() {
+        Some(_) => crate::sim::read_text("material_database.json")?.ok_or_else(|| anyhow!("simulation folder has no material_database.json"))?,
+        None => ssh(host, &format!("cat {DB}"), None)?,
+    };
     let v: Value = serde_json::from_str(&text).context("printer material_database.json is not valid JSON")?;
     if v.pointer("/result/list").and_then(Value::as_array).is_none() {
         return Err(anyhow!("printer material_database.json has no result.list"));
@@ -215,7 +221,10 @@ pub fn upsert(db: &mut Value, entry: Value) -> bool {
 
 /// The touchscreen's brand → type → names list, or None if the firmware has no such file.
 pub fn read_options(host: &str) -> Result<Option<Value>> {
-    let text = ssh(host, &format!("if [ -f {OPTIONS} ]; then cat {OPTIONS}; fi"), None)?;
+    let text = match crate::sim::dir() {
+        Some(_) => crate::sim::read_text("material_option.json")?.unwrap_or_default(),
+        None => ssh(host, &format!("if [ -f {OPTIONS} ]; then cat {OPTIONS}; fi"), None)?,
+    };
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -238,6 +247,16 @@ pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::pat
         files.push((OPTIONS, serde_json::to_string_pretty(o)?));
     }
     let bdir = crate::backup::new_dir("printer-db")?;
+    if crate::sim::dir().is_some() {
+        for (path, text) in &files {
+            let name = path.rsplit('/').next().unwrap();
+            if let Some(cur) = crate::sim::read_text(name)? {
+                crate::backup::write_text(&bdir, name, &cur)?;
+            }
+            crate::sim::write_text(name, text)?;
+        }
+        return Ok(bdir);
+    }
     for (path, _) in &files {
         let current = ssh(host, &format!("cat {path}"), None)?;
         crate::backup::write_text(&bdir, path.rsplit('/').next().unwrap(), &current)?;
@@ -491,5 +510,21 @@ mod live {
         assert_eq!(db["result"]["count"], 2);
         assert_eq!(db["result"]["list"], json!([e("Generic PLA", ""), e("Stone PLA", "a-3")]));
         assert_eq!(prune(&mut db, &[], &["Stone PLA".into()]), 0);
+    }
+
+    #[test]
+    #[ignore = "needs FM_SIMULATE_TEST=<copy of a simulation folder>; changes it"]
+    fn simulated_clean_list() {
+        let dir = std::env::var("FM_SIMULATE_TEST").unwrap();
+        unsafe { std::env::set_var("FM_SIMULATE", &dir) };
+        let before = crate::printer::fetch("sim").unwrap().materials.len();
+        let msg = clean_list("sim", &["Flex TPU 95A".into()], &["Stone PLA".into(), "Elegoo PLA".into()]).unwrap();
+        println!("{before} -> {msg}");
+        let after = crate::printer::fetch("sim").unwrap().materials;
+        assert_eq!(after.iter().filter(|m| m.name == "Stone PLA").count(), 1);
+        assert_eq!(after.iter().filter(|m| m.name == "Elegoo PLA").count(), 1);
+        assert_eq!(after.iter().filter(|m| m.name == "Flex TPU 95A").count(), 0);
+        assert_eq!(after.iter().filter(|m| m.name == "Silk Rainbow PLA").count(), 4);
+        assert!(crate::printer_db::ssh("sim", "true", None).is_err(), "no SSH while simulating");
     }
 }

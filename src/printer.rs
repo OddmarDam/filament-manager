@@ -160,6 +160,9 @@ fn merge_push(s: &mut PrintStatus, push: &Value) {
 /// The print status. The printer's push is only read during a print; if it fails, Moonraker's
 /// numbers are kept.
 pub fn print_status(host: &str) -> Result<PrintStatus> {
+    if crate::sim::dir().is_some() {
+        return Ok(PrintStatus { state: "standby".into(), nozzle: Some((24.0, 0.0)), bed: Some((23.0, 0.0)), ..Default::default() });
+    }
     let v: Value = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()?
@@ -301,6 +304,19 @@ fn request(ws: &mut Ws, gets: &[(&str, &str)], timeout: Duration) -> Result<Vec<
 }
 
 pub fn fetch(host: &str) -> Result<PrinterSnapshot> {
+    if crate::sim::dir().is_some() {
+        let db = crate::sim::read_json("material_database.json")?;
+        let (slots, humidity) = parse_boxes(&crate::sim::read_json("boxsInfo.json")?);
+        let st = print_status(host)?;
+        return Ok(PrinterSnapshot {
+            materials: parse_materials(&json!({"retMaterials": db.pointer("/result/list").cloned().unwrap_or(json!([]))})),
+            slots,
+            humidity,
+            auto_refill: Some(true),
+            print_state: Some(st.state.clone()),
+            status: Some(st),
+        });
+    }
     let mut ws = connect(host)?;
     let got = request(
         &mut ws,
@@ -334,6 +350,9 @@ pub fn is_busy(state: Option<&str>) -> bool {
 
 /// `print_stats.state` from Moonraker (port 7125).
 pub fn print_state(host: &str) -> Result<String> {
+    if crate::sim::dir().is_some() {
+        return Ok(print_status(host)?.state);
+    }
     let v: Value = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()?
@@ -418,6 +437,9 @@ pub fn write_slot(host: &str, w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
     if BUSY.contains(&state.as_str()) {
         return Err(anyhow!("printer is {state}; not changing slots during a print"));
     }
+    if crate::sim::dir().is_some() {
+        return sim_write_slot(w);
+    }
     let mut ws = connect(host)?;
     let before = request(&mut ws, &[("boxsInfo", "boxsInfo")], Duration::from_secs(5))?
         .into_iter()
@@ -446,6 +468,32 @@ pub fn write_slot(host: &str, w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
         return Err(anyhow!("printer did not take the change: slot {} is \"{}\" {}", w.label(), slot.name, slot.color));
     }
     Ok((before_slot, slot))
+}
+
+/// Simulated slot write: changes the slot in the simulation's `boxsInfo.json` the way the printer
+/// stores it (colour as `#0rrggbb`).
+fn sim_write_slot(w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
+    let mut info = crate::sim::read_json("boxsInfo.json")?;
+    let before = parse_boxes(&info).0.into_iter().find(|s| s.box_id == w.box_id && s.slot == w.slot);
+    match &before {
+        Some(s) if !s.loaded => return Err(anyhow!("slot {} has no filament loaded; the CFS only accepts settings for a loaded slot", w.label())),
+        None => return Err(anyhow!("slot {} not found", w.label())),
+        _ => {}
+    }
+    let msg = w.message();
+    let m = &msg["params"]["modifyMaterial"];
+    let boxes = info.pointer_mut("/boxsInfo/materialBoxs").and_then(Value::as_array_mut).ok_or_else(|| anyhow!("boxsInfo.json has no materialBoxs"))?;
+    let b = boxes.iter_mut().find(|b| b["id"].as_i64() == Some(w.box_id)).ok_or_else(|| anyhow!("box {} not found", w.box_id))?;
+    let mats = b["materials"].as_array_mut().ok_or_else(|| anyhow!("box {} has no materials", w.box_id))?;
+    let s = mats.iter_mut().find(|s| s["id"].as_i64() == Some(w.slot)).ok_or_else(|| anyhow!("slot {} not found", w.label()))?;
+    for k in ["rfid", "type", "vendor", "name", "color", "pressure"] {
+        s[k] = m[k].clone();
+    }
+    s["minTemp"] = json!(w.min_temp);
+    s["maxTemp"] = json!(w.max_temp);
+    crate::sim::write_text("boxsInfo.json", &serde_json::to_string_pretty(&info)?)?;
+    let after = parse_boxes(&info).0.into_iter().find(|s| s.box_id == w.box_id && s.slot == w.slot).ok_or_else(|| anyhow!("slot {} missing after write", w.label()))?;
+    Ok((before, after))
 }
 
 #[cfg(test)]
