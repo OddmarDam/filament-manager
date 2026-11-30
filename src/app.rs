@@ -47,6 +47,7 @@ pub struct App {
     calib: Option<crate::cal_ui::Helper>,
     access: Option<crate::access::Access>,
     updater: crate::updater::Updater,
+    about: bool,
 }
 
 /// Background work started from the detail panel.
@@ -129,6 +130,7 @@ impl App {
             calib: None,
             access: None,
             updater: crate::updater::Updater::new(false),
+            about: false,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -326,8 +328,9 @@ impl eframe::App for App {
                     if ui.add(b).on_hover_text("A newer version is out: see what changed and install it").clicked() {
                         self.updater.open = true;
                     }
-                } else if ui.small_button(format!("v{}", crate::updater::CURRENT)).on_hover_text("Check for updates").clicked() {
-                    self.updater.open = true;
+                }
+                if ui.small_button(format!("ⓘ v{}", crate::updater::CURRENT)).on_hover_text("About Filament Manager: version, updates, links").clicked() {
+                    self.about = true;
                 }
                 if ui.add_enabled(self.access.is_none(), egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
                     self.access = Some(crate::access::Access::new());
@@ -1126,6 +1129,17 @@ impl App {
                     self.run_job(Job::Save(s));
                 }
             }
+        }
+        if self.about {
+            let mut open = true;
+            let available = self.updater.available.as_ref().map(|u| u.version.clone());
+            if crate::about::show(ctx, &mut open, available.as_deref()) {
+                self.updater.open = true;
+                if available.is_none() && !self.updater.busy() {
+                    self.updater.check();
+                }
+            }
+            self.about = open;
         }
         let mut check = !self.settings.skip_update_check;
         let mut changed = false;

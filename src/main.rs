@@ -1,5 +1,6 @@
 // No console window behind the app on Windows.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod about;
 mod access;
 mod app;
 mod backup;
@@ -96,7 +97,7 @@ fn main() -> eframe::Result {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Filament Manager")
+            .with_title(concat!("Filament Manager ", env!("CARGO_PKG_VERSION")))
             .with_app_id("filament-manager")
             .with_inner_size([1600.0, 900.0])
             .with_icon(
