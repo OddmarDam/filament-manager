@@ -37,6 +37,8 @@ all fits together.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
+- **Printer access**: sets up the root SSH login the printer list and Tidy need. Type the root password
+  once; the app adds its own key to the printer and tests the connection. The password isn't saved.
 
 | New filament from SpoolmanDB | Calibration helper |
 |---|---|
@@ -51,8 +53,9 @@ all fits together.
   binary `.opc` bundles; the app reads the filament presets from them (see `src/orca.rs`).
 - Or Windows with Creality Print 7.x / OrcaSlicer 2.5 in `%APPDATA%` (see below: lightly tested).
 - A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
-- For the printer list and Tidy: root access turned on in the printer's settings, and your SSH key in
-  `/etc/dropbear/authorized_keys` on the printer.
+- For the printer list and Tidy: root access turned on in the printer's settings, and an SSH key the
+  printer accepts in `/etc/dropbear/authorized_keys`. **Printer access…** in the top bar installs one
+  with the root password, or add your own key there.
 - Turn off "sync user presets" in Creality Print if you don't want presets uploaded to the cloud.
 
 ## Download
@@ -91,10 +94,10 @@ Caveats:
   protected your PC": choose *More info → Run anyway*. Check the zip against its `.sha256` file
   (`Get-FileHash <zip>`) if you want to be sure it's the one from the release.
 - **SSH (printer list and Tidy) uses Windows' own OpenSSH client.** It's included in Windows 10 (1809 and
-  later) and 11 as the optional feature "OpenSSH Client". Your key goes in `%USERPROFILE%\.ssh`. Windows'
-  OpenSSH can't share one connection between calls, so each SSH step opens a new one. Intrusion
-  prevention on the network (e.g. UniFi IPS) is then more likely to block port 22 for a few minutes
-  during a big Tidy.
+  later) and 11 as the optional feature "OpenSSH Client". **Printer access…** installs the app's own key;
+  your own key in `%USERPROFILE%\.ssh` works too. Windows' OpenSSH can't share one connection between
+  calls, so each SSH step opens a new one. Intrusion prevention on the network (e.g. UniFi IPS) is then
+  more likely to block port 22 for a few minutes during a big Tidy.
 - **No installer or Start menu entry.** `tools/install-desktop.sh` is Linux only; pin the `.exe` yourself.
 - **x86-64 only.** There is no Windows on ARM build.
 - The app's own settings, backups and inventory live in `%APPDATA%\filament-manager\`.
