@@ -266,7 +266,7 @@ fn extract(archive: &[u8]) -> Result<Vec<u8>> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))?;
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
-        let name = f.name().replace('\\', "/");
+        let name = f.name()?.replace('\\', "/");
         let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
         if parts.len() == 2 && parts[1] == EXE {
             let mut out = Vec::new();
