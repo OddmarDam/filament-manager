@@ -362,7 +362,7 @@ impl Updater {
         }
         let mut quit = false;
         let mut open = true;
-        egui::Window::new("Updates").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new("Updates").open(&mut open).collapsible(false).default_width(560.0).default_height(560.0).min_height(240.0).show(ctx, |ui| {
             ui.label(format!("This is version {CURRENT}."));
             ui.horizontal(|ui| {
                 if crate::ui_util::gated(ui, &[(self.busy(), "Working…")], egui::Button::new("Check now")).clicked() {
@@ -400,14 +400,6 @@ impl Updater {
             if u.notes.len() > 1 {
                 ui.weak(format!("{} releases since yours; what changed in each:", u.notes.len()));
             }
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (v, body) in &u.notes {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(v).strong().size(15.0));
-                    notes_ui(ui, body);
-                    ui.separator();
-                }
-            });
             ui.horizontal(|ui| {
                 let why = cannot_install();
                 let blocked = [(why.is_some(), why.as_deref().unwrap_or("")), (self.busy(), "Working…")];
@@ -417,6 +409,16 @@ impl Updater {
                 ui.hyperlink_to("Release page", &u.page);
             });
             ui.weak("Replaces the program file in its folder. Your settings, presets and inventory aren't touched.");
+            ui.separator();
+            // Fills the window, so the notes grow when the window is made taller.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (v, body) in &u.notes {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(v).strong().size(15.0));
+                    notes_ui(ui, body);
+                    ui.separator();
+                }
+            });
         });
         if !open {
             self.open = false;

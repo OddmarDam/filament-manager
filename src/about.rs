@@ -41,7 +41,7 @@ fn icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 /// Draws the window while `open`. Returns true when "Check for updates…" was pressed.
 pub fn show(ctx: &egui::Context, open: &mut bool, update: Option<&str>) -> bool {
     let mut check = false;
-    egui::Window::new("About Filament Manager").open(open).collapsible(false).resizable(false).default_width(460.0).show(ctx, |ui| {
+    egui::Window::new("About Filament Manager").open(open).collapsible(false).resizable(false).min_width(440.0).default_width(460.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
             if let Some(tex) = icon(ctx) {
                 ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(48.0, 48.0)));
@@ -75,18 +75,20 @@ pub fn show(ctx: &egui::Context, open: &mut bool, update: Option<&str>) -> bool 
         ui.label("Licence: MIT or Apache-2.0, at your choice.");
         ui.separator();
         ui.label(RichText::new("The app's files").strong());
-        egui::Grid::new("about-folders").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            for (what, path) in folders() {
-                ui.vertical(|ui| {
-                    ui.label(what);
-                    ui.small(path.display().to_string());
+        for (what, path) in folders() {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(what);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Open").on_hover_text("Open this folder in the file manager").clicked() {
+                        open_folder(&path);
+                    }
                 });
-                if ui.small_button("Open").clicked() {
-                    open_folder(&path);
-                }
-                ui.end_row();
-            }
-        });
+            });
+            let p = path.display().to_string();
+            ui.add(egui::Label::new(RichText::new(&p).small().weak()).truncate()).on_hover_text(p);
+        }
+        ui.add_space(4.0);
         ui.weak("Slicer presets stay in the slicer's own folders; the app backs them up before changing them.");
     });
     check
