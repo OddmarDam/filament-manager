@@ -95,6 +95,12 @@ fn val(v: &Value) -> String {
     }
 }
 
+/// Own brands on the printer (see the module docs) are still being tested: they are only used
+/// with `FM_CUSTOM_BRANDS=1`. Without it every filament goes in as Generic, as before.
+pub fn custom_brands() -> bool {
+    std::env::var("FM_CUSTOM_BRANDS").is_ok_and(|v| v == "1")
+}
+
 /// The printer brand for a preset: its `filament_vendor`, or "Generic" without one.
 pub fn brand_of(eff: &Json) -> String {
     first_str(eff.get("filament_vendor")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Generic".into())
@@ -155,6 +161,11 @@ pub fn options_add(opt: &mut Value, brand: &str, mtype: &str, name: &str) {
 /// A printer entry for a Creality Print preset, modelled on the "Generic <type>" entry, with the
 /// preset's own brand.
 pub fn entry_from_preset(store: &CpStore, preset_name: &str, display_name: &str, color: &str, db: &Value) -> Result<Value> {
+    entry_with_brands(store, preset_name, display_name, color, db, custom_brands())
+}
+
+/// `entry_from_preset`, with own brands on or off.
+fn entry_with_brands(store: &CpStore, preset_name: &str, display_name: &str, color: &str, db: &Value, own_brands: bool) -> Result<Value> {
     let p = store.find(preset_name).ok_or_else(|| anyhow!("preset {preset_name} not found"))?;
     let eff = store.resolve(p);
     let mtype = first_str(eff.get("filament_type")).ok_or_else(|| anyhow!("preset has no filament_type"))?;
@@ -176,7 +187,7 @@ pub fn entry_from_preset(store: &CpStore, preset_name: &str, display_name: &str,
     let mut base = generic["base"].as_object().cloned().unwrap_or_default();
     base.remove("mixColorInfoList");
     base.remove("alias");
-    let brand = brand_of(&eff);
+    let brand = if own_brands { brand_of(&eff) } else { "Generic".to_string() };
     if brand != "Generic" {
         base.insert("id".into(), json!(own_id(db, display_name)));
     }
@@ -287,7 +298,8 @@ pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name
     let entry = entry_from_preset(store, preset_name, display_name, color, &db)?;
     let brand = entry.pointer("/base/brand").and_then(Value::as_str).unwrap_or("Generic").to_string();
     let mtype = entry.pointer("/base/meterialType").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut options = read_options(host)?;
+    // Without own brands the touchscreen menu file is left alone, as before.
+    let mut options = if custom_brands() { read_options(host)? } else { None };
     match options.as_mut() {
         Some(o) => {
             // The name moves if the brand or type changed since it was last added.
@@ -427,7 +439,7 @@ mod tests {
     fn builds_and_upserts_anycubic() {
         let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
         let mut db = printer_db();
-        let e = entry_from_preset(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db).unwrap();
+        let e = entry_with_brands(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db, true).unwrap();
         assert_eq!(e.pointer("/base/name").unwrap(), "Anycubic PLA Basic");
         // Its own brand and an id of its own, not Generic PLA's 00001.
         assert_eq!(e.pointer("/base/brand").unwrap(), "Anycubic");
@@ -446,11 +458,20 @@ mod tests {
         assert_eq!(db["result"]["count"], 99);
 
         // Built again, it keeps its id; another brand's filament gets the next one.
-        let again = entry_from_preset(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db).unwrap();
+        let again = entry_with_brands(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db, true).unwrap();
         assert_eq!(again.pointer("/base/id").unwrap(), "95001");
-        let elegoo = entry_from_preset(&store, "Elegoo PLA", "Elegoo PLA", "#ffffff", &db).unwrap();
+        let elegoo = entry_with_brands(&store, "Elegoo PLA", "Elegoo PLA", "#ffffff", &db, true).unwrap();
         assert_eq!(elegoo.pointer("/base/brand").unwrap(), "ELEGOO");
         assert_eq!(elegoo.pointer("/base/id").unwrap(), "95002");
+    }
+
+    #[test]
+    fn own_brands_off_by_default() {
+        let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
+        let db = printer_db();
+        let e = entry_with_brands(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db, false).unwrap();
+        assert_eq!(e.pointer("/base/brand").unwrap(), "Generic");
+        assert_eq!(e.pointer("/base/id").unwrap(), "00001");
     }
 
     #[test]
