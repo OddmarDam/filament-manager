@@ -221,6 +221,15 @@ impl CpStore {
 
         let mut sys = Vec::new();
         load_dir(&root.join("system/Creality/filament"), Origin::System, &mut sys);
+        // The system filament files carry no "version"; it lives in the vendor file. Creality Print
+        // writes it into every user preset and skips user presets without one, so new presets
+        // copy it from their parent.
+        let vendor_version = read_json(&root.join("system/Creality.json")).ok().and_then(|v| v.get("version").cloned());
+        if let Some(v) = vendor_version {
+            for p in &mut sys {
+                p.raw.entry("version").or_insert_with(|| v.clone());
+            }
+        }
         store.system = sys.into_iter().map(|p| (p.name.clone(), p)).collect();
 
         // Logged-in user dir first, else "default".

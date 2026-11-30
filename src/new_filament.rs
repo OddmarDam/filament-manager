@@ -428,6 +428,8 @@ mod tests {
         assert_eq!(j["nozzle_temperature"], json!(["210"]));
         assert_eq!(j["textured_plate_temp"], json!(["60"]));
         assert_eq!(j["filament_vendor"], json!(["Anycubic"]));
+        // Creality Print skips a user preset without the vendor profile version.
+        assert_eq!(j["version"], json!("26.11.3.20"));
         // Only overrides: nothing equal to the parent is stored.
         let parent = s.resolve(s.find(&d.parent).unwrap());
         for (k, v) in &j {

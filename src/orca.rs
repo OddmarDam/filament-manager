@@ -100,6 +100,9 @@ pub struct Bundle {
     enums: Vec<String>,
     data: Vec<u8>,
     body: usize,
+    /// The bundle's profile version ("2.3.2.90"). Orca skips a user preset without a "version",
+    /// so it goes into every decoded preset for new presets to copy from their parent.
+    version: String,
 }
 
 impl Bundle {
@@ -118,7 +121,7 @@ impl Bundle {
         let _sum = r.u32()?;
         let _x = r.u32()?;
         let _vendor = r.string()?;
-        let _bundle_version = r.string()?;
+        let version = r.string()?;
         let n = r.count(100_000)?;
         let keys = (0..n).map(|_| r.string()).collect::<Result<Vec<_>>>()?;
         let n = r.count(100_000)?;
@@ -126,7 +129,7 @@ impl Bundle {
         let n = r.count(100_000)?;
         let enums = (0..n).map(|_| r.string()).collect::<Result<Vec<_>>>()?;
         let body = r.p;
-        Ok(Bundle { keys, types, enums, data, body })
+        Ok(Bundle { keys, types, enums, data, body, version })
     }
 
     fn enum_value(&self, r: &mut Reader) -> Result<String> {
@@ -235,6 +238,9 @@ impl Bundle {
         }
         if !filament_id.is_empty() {
             j.insert("filament_id".into(), json!(filament_id));
+        }
+        if !self.version.is_empty() {
+            j.insert("version".into(), json!(self.version));
         }
         Ok(j)
     }
@@ -398,6 +404,7 @@ mod tests {
         assert_eq!(f[1]["filament_flow_ratio"], json!(["nil"]));
         assert_eq!(f[1]["enable_pressure_advance"], json!(["1"]));
         assert_eq!(f[1]["setting_id"], json!("SID1"));
+        assert_eq!(f[1]["version"], json!("1.0"));
         assert_eq!(b.machines(), vec!["Creality K2 Pro 0.4 nozzle".to_string()]);
     }
 
