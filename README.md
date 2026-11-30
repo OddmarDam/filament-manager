@@ -34,7 +34,10 @@ all fits together.
 - **OrcaSlicer**: pick the slicer in the top bar; everything above works the same with OrcaSlicer's presets.
   "Copy to OrcaSlicer" / "Copy to Creality Print" makes the same filament in the other slicer, on top of
   that slicer's own preset for the material and printer, so a filament calibrated once works in both.
-- **Printer list**: add, update or remove filaments in the printer's material list (root SSH).
+- **Printer list**: add, update or remove filaments in the printer's material list (root SSH). A filament
+  goes in under its own brand (the preset's vendor), so the touchscreen and the CFS slot show e.g. "Anycubic"
+  instead of "Generic". The way to add brands comes from
+  [k2-custom-filament-brands](https://github.com/biycash/k2-custom-filament-brands).
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
 - **Updates**: at startup the app asks GitHub whether a newer release is out (turn it off in the
