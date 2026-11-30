@@ -378,7 +378,7 @@ impl Spools {
             .column(Column::exact(140.0)) // weigh
             .column(Column::exact(250.0)) // actions
             .header(22.0, |mut h| {
-                for t in ["", "#", "Filament", "Where", "Left", "", "Weigh (gross g)", ""] {
+                for t in ["", "#", "Filament", "Where", "Left", "", "Weigh on scale", ""] {
                     h.col(|ui| {
                         ui.strong(t);
                     });
@@ -432,12 +432,22 @@ impl Spools {
                     });
                     row.col(|ui| {
                         let w = self.weigh.entry(id).or_insert(0.0);
-                        ui.add(egui::DragValue::new(w).range(0.0..=20000.0).suffix(" g"));
-                        if crate::ui_util::gated(ui, &[(*w <= 0.0, "Type the weight on the scale first.")], egui::Button::new("Set").small()).on_hover_text("Weight on the scale, spool included").clicked() {
-                            s.weigh(*w);
-                            *w = 0.0;
-                            changed = true;
-                        }
+                        let spool = format!("Weight on the scale, spool included. The empty spool ({:.0} g) is taken off.", s.empty_g);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(w).range(0.0..=20000.0).suffix(" g")).on_hover_text(&spool);
+                                if crate::ui_util::gated(ui, &[(*w <= 0.0, "Type the weight on the scale first.")], egui::Button::new("Set").small()).on_hover_text(&spool).clicked() {
+                                    s.weigh(*w);
+                                    *w = 0.0;
+                                    changed = true;
+                                }
+                            });
+                            if *w > 0.0 {
+                                ui.small(format!("= {:.0} g filament ({:.0} g spool off)", (*w - s.empty_g).max(0.0), s.empty_g));
+                            } else {
+                                ui.small(format!("scale weight, incl. {:.0} g spool", s.empty_g));
+                            }
+                        });
                     });
                     row.col(|ui| {
                         let loaded: Vec<crate::printer::Slot> =
