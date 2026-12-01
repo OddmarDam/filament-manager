@@ -64,7 +64,7 @@ Turn on root access on the printer's screen and install an SSH key for `root` in
   entries without one work logged out.
 
 `tools/clean_printer_db.py` builds a cleaned list from a copy of the file: one entry per filament, cloud paths
-removed, optionally one filament added. The app's "Add to printer list" and "Delete" use the same format.
+removed, optionally one filament added. The app's Printer "Add"/"Update" and Preset "Delete" use the same format.
 
 Network intrusion prevention (e.g. UniFi IPS signature 2003068, "ET SCAN Potential SSH Scan") can block
 port 22 for minutes after a burst of SSH connections. The app reuses one SSH connection to avoid that.

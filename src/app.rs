@@ -589,6 +589,40 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The "Remove from printer" confirmation for row `r`, shown while it is asked for.
+    fn remove_printer_confirm(&self, ui: &mut egui::Ui, r: &model::Row) -> Option<Job> {
+        let d = self.data.as_ref()?;
+        let snap = d.printer.as_ref()?;
+        let pname = snap.materials[*r.printer.first()?].name.clone();
+        let confirm_id = egui::Id::NULL.with(("confirm-remove-printer", &pname));
+        if !ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
+            return None;
+        }
+        let busy = (self.job_rx.is_some(), BUSY);
+        let printing = (self.printing(), PRINTING);
+        let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
+        let mut job = None;
+        ui.group(|ui| {
+            ui.label(format!("Remove \"{pname}\" ({} entr{}) from the printer's list? The list is backed up first.", r.printer.len(), if r.printer.len() == 1 { "y" } else { "ies" }));
+            if r.local.is_some() {
+                ui.small("Your slicer preset is not changed; you can add it to the printer again later.");
+            }
+            if !r.slots.is_empty() {
+                ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
+            }
+            ui.horizontal(|ui| {
+                if gated(ui, &[busy, printing, no_host], egui::Button::new("Remove")).clicked() {
+                    job = Some(Job::CleanPrinter { remove: vec![pname.clone()], dedupe: vec![] });
+                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                }
+            });
+        });
+        job
+    }
+
     fn detail(&self, ui: &mut egui::Ui) -> Option<Job> {
         let mut job = None;
         let (Some(d), Some(i)) = (&self.data, self.selected) else {
@@ -621,14 +655,30 @@ impl App {
             let no_printer = (d.printer.is_none(), "The printer didn't answer at the last refresh; see the error below the top bar, then ⟳ Refresh.");
             let confirm_id = egui::Id::NULL.with(("confirm-delete", &p.name));
             let confirming = ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false);
-            ui.horizontal(|ui| {
-                let label = if r.printer.is_empty() { "Add to printer list" } else { "Update on printer list" };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Printer").weak()).on_hover_text("The printer's filament list (touchscreen and CFS). Each change restarts the touchscreen (~30 s).");
+                let label = if r.printer.is_empty() { "Add" } else { "Update" };
                 if gated(ui, &[busy, no_host, no_printer, printing], egui::Button::new(label))
-                    .on_hover_text("Writes this preset's settings into the printer's filament list over SSH (touchscreen restarts ~30 s)")
+                    .on_hover_text(if r.printer.is_empty() { "Add this filament to the printer's filament list over SSH (touchscreen restarts ~30 s)" } else { "Write this preset's current settings to the printer's filament list over SSH (touchscreen restarts ~30 s)" })
                     .clicked()
                 {
                     job = Some(Job::Push(p.name.clone()));
                 }
+                if let (Some(snap), Some(&first)) = (&d.printer, r.printer.first()) {
+                    let rid = egui::Id::NULL.with(("confirm-remove-printer", &snap.materials[first].name));
+                    if gated(ui, &[busy, no_host, printing], egui::Button::new("Remove…"))
+                        .on_hover_text("Take it off the printer's list (the touchscreen and the CFS). The slicer preset stays.")
+                        .clicked()
+                    {
+                        ui.ctx().data_mut(|m| m.insert_temp(rid, true));
+                    }
+                }
+                if busy.0 {
+                    ui.spinner();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Preset").weak()).on_hover_text(format!("This filament's preset in {}", d.store.slicer.name()));
                 if gated(ui, &[busy], egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
                     job = Some(Job::Edit(p.name.clone()));
                 }
@@ -647,13 +697,13 @@ impl App {
                 {
                     job = Some(Job::Copy(p.name.clone()));
                 }
-                if !confirming && gated(ui, &[busy], egui::Button::new("Delete preset…")).clicked() {
+                if !confirming && gated(ui, &[busy], egui::Button::new("Delete…")).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
                 }
-                if busy.0 {
-                    ui.spinner();
-                }
             });
+            if let Some(j) = self.remove_printer_confirm(ui, r) {
+                job = Some(j);
+            }
             if confirming {
                 let printer_id = egui::Id::NULL.with(("confirm-delete-printer", &p.name));
                 let mut also = ui.ctx().data(|m| m.get_temp::<bool>(printer_id)).unwrap_or(!r.printer.is_empty());
@@ -756,26 +806,18 @@ impl App {
                     {
                         job = Some(Job::CleanPrinter { remove: vec![], dedupe: vec![pname.clone()] });
                     }
-                    if r.local.is_none() && gated(ui, &[busy, printing, no_host], egui::Button::new("Remove from printer…")).clicked() {
+                    if r.local.is_none()
+                        && gated(ui, &[busy, printing, no_host], egui::Button::new("Remove from printer…"))
+                            .on_hover_text("Take it off the printer's list; it is no longer in your slicer.")
+                            .clicked()
+                    {
                         ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
                     }
                 });
-                if ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
-                    ui.group(|ui| {
-                        ui.label(format!("Remove \"{pname}\" ({} entr{}) from the printer's list? The list is backed up first.", r.printer.len(), if r.printer.len() == 1 { "y" } else { "ies" }));
-                        if !r.slots.is_empty() {
-                            ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
-                        }
-                        ui.horizontal(|ui| {
-                            if gated(ui, &[busy, printing, no_host], egui::Button::new("Remove")).clicked() {
-                                job = Some(Job::CleanPrinter { remove: vec![pname.clone()], dedupe: vec![] });
-                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
-                            }
-                            if ui.button("Cancel").clicked() {
-                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
-                            }
-                        });
-                    });
+                if r.local.is_none() {
+                    if let Some(j) = self.remove_printer_confirm(ui, r) {
+                        job = Some(j);
+                    }
                 }
             }
             for m in model::printer_entries(snap, r) {
