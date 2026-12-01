@@ -83,12 +83,32 @@ Built on Ubuntu 22.04, so it runs on most current x86-64 distributions (Ubuntu, 
 Arch, ...). It is one program with no other dependencies; the printer list and Tidy also need the `ssh`
 client, which almost every distribution has.
 
-**1. Download** `filament-manager-<version>-linux-x86_64.tar.gz` from the latest release, or in a terminal:
+**1. Download** `filament-manager-<version>-linux-x86_64.tar.gz` (and, if you want to check it, the
+`.sha256` file next to it). Any one of these works:
+
+- **In the browser:** open the latest release on the
+  [Releases](https://github.com/OddmarDam/filament-manager/releases/latest) page and click the file under
+  *Assets*. It lands in `~/Downloads`.
+- **In a terminal, with curl** (no GitHub account or tools needed); this fetches the latest version:
+
+  ```
+  cd ~/Downloads
+  curl -s https://api.github.com/repos/OddmarDam/filament-manager/releases/latest \
+    | grep '"browser_download_url"' | grep -o 'https://[^"]*linux-x86_64\.tar\.gz\(\.sha256\)\?"' \
+    | tr -d '"' | xargs -n1 curl -sSLO
+  ```
+
+- **With the GitHub CLI**, if you have it:
+
+  ```
+  cd ~/Downloads
+  gh release download --repo OddmarDam/filament-manager --pattern '*linux-x86_64.tar.gz*'
+  ```
+
+Optional check that the download is intact (run in `~/Downloads`; it should say `OK`):
 
 ```
-cd ~/Downloads
-gh release download --repo OddmarDam/filament-manager --pattern '*linux*'   # or use the browser
-sha256sum -c filament-manager-*-linux-x86_64.tar.gz.sha256                  # optional: should say OK
+sha256sum -c filament-manager-*-linux-x86_64.tar.gz.sha256
 ```
 
 **2. Unpack it into a folder of its own.** Use a folder in your home directory with a fixed name, so the
