@@ -240,21 +240,81 @@ fn write_file(store: &CpStore, name: &str, j: Json, base_id: &str, overwrite: bo
     let dir = store.root.join("user").join(&uid).join("filament");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.json"));
+    // A replaced preset keeps its cloud id, so the slicer updates that cloud copy instead of
+    // uploading a second one.
+    let mut setting_id = String::new();
     if path.exists() {
         if !overwrite {
             return Err(anyhow!("a preset called \"{name}\" already exists in {}", store.slicer.name()));
         }
         crate::backup::copy_files(&[path.clone(), path.with_extension("info")], "preset-overwrite")?;
+        if let Ok(t) = std::fs::read_to_string(path.with_extension("info")) {
+            setting_id = crate::cp_store::parse_info(&t).setting_id;
+        }
     }
     std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(j))?)?;
+    let logged_in = uid != "default";
     let info = format!(
-        "sync_info = \nuser_id = {}\nsetting_id = \nbase_id = {}\nupdated_time = {}\n",
-        if uid == "default" { "" } else { &uid },
+        "sync_info = {}\nuser_id = {}\nsetting_id = {}\nbase_id = {}\nupdated_time = {}\n",
+        if logged_in { "update" } else { "" },
+        if logged_in { uid.as_str() } else { "" },
+        setting_id,
         base_id,
         chrono::Utc::now().timestamp()
     );
     std::fs::write(path.with_extension("info"), info)?;
     Ok(path)
+}
+
+/// Mark a changed preset for upload: Creality Print uploads a user preset at its next cloud sync
+/// only when its `.info` says `sync_info = update` (tested 2026-12-01: an edit without it stayed
+/// local and the cloud kept the old copy). Other lines are kept as they are.
+pub fn mark_for_upload(json_path: &std::path::Path) -> Result<()> {
+    let info = json_path.with_extension("info");
+    let Ok(text) = std::fs::read_to_string(&info) else { return Ok(()) };
+    if crate::cp_store::parse_info(&text).user_id.is_empty() {
+        return Ok(()); // logged out: nothing syncs
+    }
+    std::fs::write(&info, marked(&text, chrono::Utc::now().timestamp()))?;
+    Ok(())
+}
+
+fn marked(text: &str, now: i64) -> String {
+    let mut out = String::new();
+    let (mut sync, mut time) = (false, false);
+    for line in text.lines() {
+        let key = line.split('=').next().unwrap_or("").trim();
+        match key {
+            "sync_info" => {
+                out += "sync_info = update\n";
+                sync = true;
+            }
+            "updated_time" => {
+                out += &format!("updated_time = {now}\n");
+                time = true;
+            }
+            _ => {
+                out += line;
+                out.push('\n');
+            }
+        }
+    }
+    if !sync {
+        out.insert_str(0, "sync_info = update\n");
+    }
+    if !time {
+        out += &format!("updated_time = {now}\n");
+    }
+    out
+}
+
+#[cfg(test)]
+mod sync_tests {
+    #[test]
+    fn marks_for_upload_and_keeps_id() {
+        let t = "sync_info = \nuser_id = 7\nsetting_id = abc\nbase_id = GFSA04\nupdated_time = 1\n";
+        assert_eq!(super::marked(t, 99), "sync_info = update\nuser_id = 7\nsetting_id = abc\nbase_id = GFSA04\nupdated_time = 99\n");
+    }
 }
 
 /// Filament settings always carried over when copying a preset to the other slicer
@@ -458,6 +518,7 @@ pub fn set_values(store: &CpStore, name: &str, values: &[(&str, &str)]) -> Resul
         o.insert(k.to_string(), json!([v]));
     }
     std::fs::write(&path, serde_json::to_string_pretty(&j)?)?;
+    mark_for_upload(&path)?;
     Ok(bdir)
 }
 

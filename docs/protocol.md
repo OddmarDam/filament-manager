@@ -82,6 +82,13 @@ With Creality Print open during the delete, the preset also stayed gone after it
 restarted and synced; it keeps showing it until the restart. (Saving a preset again in Creality
 Print can make a copy named "<name>(1)" with its own cloud id.)
 
+Edits need the `.info` touched too (tested 2026-12-01 on eSun Pla-Basic's cost). At startup,
+Creality Print compares each preset's `.info` `updated_time` with the cloud copy: when the cloud
+is newer, it downloads it **over** the local file, so an edit that left `.info` alone was silently
+reverted (141 back to 140). With `sync_info = update` and `updated_time` = now, it uploaded the
+edited file instead (cloud time changed, flag cleared, file kept). The app now does that for every
+preset it edits or writes, and a replaced preset keeps its `setting_id`.
+
 While the app is open it checks the slicer's user preset folders every 2 s (change time and size),
 compares changed files with the loaded presets, and offers a reload. It also shows when the slicer
 is running (`/proc` on Linux, `tasklist` on Windows).

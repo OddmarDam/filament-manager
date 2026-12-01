@@ -63,6 +63,8 @@ pub struct App {
     watch_at: std::time::Instant,
     /// Whether the chosen slicer is running (checked in the background every 2 s).
     slicer_open: bool,
+    /// The app changed this slicer's presets while it was open: it shows them after a restart.
+    restart_needed: bool,
     running_rx: Option<Receiver<bool>>,
 }
 
@@ -159,6 +161,7 @@ impl App {
             ext_sel: 0,
             watch_at: std::time::Instant::now(),
             slicer_open: false,
+            restart_needed: false,
             running_rx: None,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
@@ -1164,6 +1167,7 @@ impl App {
                     Ok(msg) => {
                         self.notice = Some(msg);
                         self.wizard = None;
+                        self.restart_needed |= self.slicer_open;
                         self.refresh();
                     }
                     Err(e) => {
@@ -1220,6 +1224,9 @@ impl App {
 impl App {
     fn run_job(&mut self, job: Job) {
         let Some(d) = &self.data else { return };
+        if self.slicer_open && matches!(job, Job::Delete { .. } | Job::Save(_)) {
+            self.restart_needed = true;
+        }
         if let Job::Calibrate(name) = &job {
             self.calib = Some(crate::cal_ui::Helper::new(name));
             return;
@@ -1352,6 +1359,9 @@ impl App {
         if let Some(rx) = &self.running_rx {
             if let Ok(b) = rx.try_recv() {
                 self.slicer_open = b;
+                if !b {
+                    self.restart_needed = false;
+                }
                 self.running_rx = None;
             }
         }
@@ -1382,10 +1392,10 @@ impl App {
     /// Under the top bar: the slicer is open, and/or it changed presets since the last load.
     fn slicer_bar(&mut self, ui: &mut egui::Ui) {
         let name = self.settings.slicer.name();
-        if self.slicer_open {
+        if self.slicer_open && self.restart_needed {
             ui.colored_label(
                 sev_color(Severity::Warn),
-                format!("{name} is open: presets added or changed here show there after you restart it."),
+                format!("Restart {name} to see the changes made here. (It reads presets only at startup; your changes are kept.)"),
             );
         }
         if self.ext.is_empty() {
