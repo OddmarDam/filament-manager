@@ -214,6 +214,24 @@ impl CpStore {
             }
         }
 
+        // Creality Print also keeps the login in user_info.json; some installs have it only there.
+        if store.login.is_none() {
+            if let Ok(u) = read_json(&root.join("user_info.json")) {
+                let uid = match u.get("userId") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => String::new(),
+                };
+                let token = u.get("token").and_then(Value::as_str).unwrap_or("").to_string();
+                if !uid.is_empty() && store.user_id.is_none() {
+                    store.user_id = Some(uid.clone());
+                }
+                if !uid.is_empty() && !token.is_empty() {
+                    store.login = Some(CloudLogin { user_id: uid, token });
+                }
+            }
+        }
+
         let mut machines = Vec::new();
         load_dir(&root.join("system/Creality/machine"), Origin::System, &mut machines);
         store.machines = machines.into_iter().filter(|m| !m.is_abstract() && m.name.contains(" nozzle")).map(|m| m.name).collect();
@@ -301,6 +319,18 @@ pub fn first_str(v: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_from_user_info_when_conf_has_none() {
+        let d = std::env::temp_dir().join(format!("fm-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Creality.conf"), r#"{"presets":{}}"#).unwrap();
+        std::fs::write(d.join("user_info.json"), r#"{"token":"abc","userId":123,"region":"Europe"}"#).unwrap();
+        let s = CpStore::load(&d).unwrap();
+        std::fs::remove_dir_all(&d).ok();
+        let l = s.login.expect("login from user_info.json");
+        assert_eq!((l.user_id.as_str(), l.token.as_str()), ("123", "abc"));
+    }
 
     fn fixture_store() -> CpStore {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");

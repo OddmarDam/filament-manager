@@ -187,7 +187,10 @@ impl App {
             }
             None => {
                 if self.settings.compare_cloud && self.settings.slicer == cp_store::Slicer::CrealityPrint {
-                    self.errors.push("Cloud: not logged in to Creality Print".into());
+                    self.errors.push(format!(
+                        "Cloud: no Creality Print login found in {} (Creality.conf or user_info.json). Log in to your Creality account in Creality Print, close it, then press Refresh.",
+                        store.root.display()
+                    ));
                 }
                 None
             }
