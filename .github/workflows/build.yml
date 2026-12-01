@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Build tools
         run: |
+          # Azure's Ubuntu mirror (GitHub's runners are on Azure); archive.ubuntu.com is sometimes unreachable.
+          sed -i 's|http://archive.ubuntu.com|http://azure.archive.ubuntu.com|g; s|http://security.ubuntu.com|http://azure.archive.ubuntu.com|g' /etc/apt/sources.list
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config \
