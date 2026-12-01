@@ -75,6 +75,10 @@ With "sync user presets" off (Preferences), Creality Print only writes a user pr
 there; `save_user_presets` runs from the cloud sync. Writing preset files while it runs is therefore safe;
 they show up after a restart. Logged out, it reads presets from `user/default/` instead of `user/<uid>/`.
 
+Deleting a preset's file is not enough: Creality Print downloads the cloud copy again at its next
+sync. The app's Delete therefore also calls `deleteProfile` with the `.info` `setting_id` (tested
+2026-12-01: the cloud list dropped the preset, and it stayed gone after Creality Print synced).
+
 ## Observations without the cloud
 
 - A cloud delete did not remove the printer's entry (watched for 15 minutes), and a newly uploaded

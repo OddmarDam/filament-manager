@@ -57,7 +57,10 @@ pub struct App {
 /// Background work started from the detail panel.
 pub enum Job {
     Push(String),
-    Delete { name: String, printer: bool },
+    /// Delete a local preset; `cloud` is its cloud id when the cloud copy goes too.
+    Delete { name: String, printer: bool, cloud: Option<String> },
+    /// Delete a preset that is only in the cloud (no local file).
+    DeleteCloud(String),
     /// Opens the "Edit values" window (no background work).
     Edit(String),
     /// Opens the calibration helper for this preset.
@@ -718,12 +721,27 @@ impl App {
                         }
                     }
                     let also = also && !printing.0 && !no_host.0 && !no_printer.0;
+                    let cloud_id_key = egui::Id::NULL.with(("confirm-delete-cloud", &p.name));
+                    let mut cloud_too = ui.ctx().data(|m| m.get_temp::<bool>(cloud_id_key)).unwrap_or(true);
+                    // The .info cloud id is enough: the cloud list may not be loaded (Cloud unticked).
+                    let gone = d.cloud.is_some() && r.cloud.is_none();
+                    let in_cloud = r.cloud_id.clone().filter(|id| !id.is_empty() && !gone && d.store.login.is_some());
+                    if in_cloud.is_some() {
+                        if ui
+                            .checkbox(&mut cloud_too, "Also delete it from the Creality cloud")
+                            .on_hover_text("Otherwise Creality Print downloads it again from your account and it comes back.")
+                            .changed()
+                        {
+                            ui.ctx().data_mut(|m| m.insert_temp(cloud_id_key, cloud_too));
+                        }
+                    }
+                    let cloud = in_cloud.filter(|_| cloud_too);
                     if !r.slots.is_empty() {
                         ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Delete").clicked() {
-                            job = Some(Job::Delete { name: p.name.clone(), printer: also && !r.printer.is_empty() });
+                            job = Some(Job::Delete { name: p.name.clone(), printer: also && !r.printer.is_empty(), cloud });
                             ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
                         }
                         if ui.button("Cancel").clicked() {
@@ -780,6 +798,32 @@ impl App {
                 if let Some(t) = chrono::DateTime::from_timestamp(c.last_modify_time, 0) {
                     ui.label(format!("modified {}", t.format("%Y-%m-%d %H:%M")));
                 }
+                if r.local.is_none() && d.store.login.is_some() {
+                    let busy = (self.job_rx.is_some(), BUSY);
+                    let cid = egui::Id::NULL.with(("confirm-delete-cloud-only", &c.id));
+                    if ui.ctx().data(|m| m.get_temp::<bool>(cid)).unwrap_or(false) {
+                        ui.group(|ui| {
+                            ui.label("Delete this preset from your Creality cloud account? There is no local copy to back up.");
+                            ui.horizontal(|ui| {
+                                if ui.button("Delete").clicked() {
+                                    job = Some(Job::DeleteCloud(c.id.clone()));
+                                    ui.ctx().data_mut(|m| m.insert_temp(cid, false));
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    ui.ctx().data_mut(|m| m.insert_temp(cid, false));
+                                }
+                            });
+                        });
+                    } else if gated(ui, &[busy], egui::Button::new("Delete from cloud…"))
+                        .on_hover_text("It has no local preset; deleting it stops Creality Print from downloading it again.")
+                        .clicked()
+                    {
+                        ui.ctx().data_mut(|m| m.insert_temp(cid, true));
+                    }
+                }
+            }
+            (None, Some(id)) if d.cloud.is_none() => {
+                ui.label(format!("id {id} (tick Cloud in the top bar to check it)"));
             }
             (None, Some(id)) => {
                 ui.label(format!("not in cloud (last known id {id})"));
@@ -1185,6 +1229,11 @@ impl App {
                         Ok(msg)
                     }
                     Job::Tidy(t) => crate::printer_tidy::apply(&host, &t.plan, t.files, t.logs),
+                    Job::DeleteCloud(id) => {
+                        let login = store.login.as_ref().ok_or_else(|| anyhow::anyhow!("no Creality Print login found"))?;
+                        crate::cloud::delete(login, &id)?;
+                        Ok(format!("Deleted cloud preset {id}."))
+                    }
                     Job::CleanPrinter { remove, dedupe } => crate::printer_db::clean_list(&host, &remove, &dedupe),
                     Job::Copy(name) => {
                         let to = slicer.other().load()?;
@@ -1198,9 +1247,15 @@ impl App {
                             to.slicer.name()
                         ))
                     }
-                    Job::Delete { name, printer } => {
+                    Job::Delete { name, printer, cloud } => {
                         let b = crate::new_filament::delete(&store, &name)?;
                         let mut msg = format!("Deleted preset \"{name}\" (backup in {}).", b.display());
+                        if let (Some(id), Some(login)) = (cloud, &store.login) {
+                            match crate::cloud::delete(login, &id) {
+                                Ok(()) => msg += " Deleted from the cloud.",
+                                Err(e) => msg += &format!(" Cloud copy NOT deleted: {e:#}"),
+                            }
+                        }
                         if printer {
                             match crate::printer_db::remove_filament(&host, &name) {
                                 Ok(m) => msg += &format!(" {m}"),

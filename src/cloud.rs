@@ -80,6 +80,12 @@ pub fn list(login: &CloudLogin) -> Result<Vec<CloudItem>> {
     parse_list(&post(login, "/api/cxy/v2/slice/profile/user/list", json!({"version": ""}))?)
 }
 
+/// Delete one user preset from the cloud, so Creality Print doesn't download it again.
+pub fn delete(login: &CloudLogin, id: &str) -> Result<()> {
+    post(login, "/api/cxy/v2/slice/profile/user/deleteProfile", json!({ "id": id }))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
