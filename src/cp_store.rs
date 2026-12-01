@@ -116,15 +116,26 @@ pub struct CpStore {
     pub user: Vec<Preset>,
 }
 
+/// `<rel>` inside the config folder of every snap (`~/snap/<name>/current/.config/<rel>`), sorted.
+/// A snap's settings live there instead of `~/.config`, and the snap name varies by publisher.
+pub fn snap_config_dirs(home: &Path, rel: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(home.join("snap"))
+        .map(|rd| rd.flatten().map(|e| e.path().join("current/.config").join(rel)).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 /// Newest `Creality Print/<major.minor>` directory.
 pub fn find_root() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().ok_or_else(|| anyhow!("no home directory"))?;
     let home = base.home_dir().to_path_buf();
-    let candidates = [
+    let mut candidates = vec![
         home.join(".var/app/io.github.crealityofficial.CrealityPrint/config/Creality/Creality Print"),
         // ~/.config on Linux, %APPDATA% (Roaming) on Windows
         base.config_dir().join("Creality").join("Creality Print"),
     ];
+    candidates.extend(snap_config_dirs(&home, "Creality/Creality Print"));
     for base in candidates {
         let Ok(rd) = fs::read_dir(&base) else { continue };
         let mut versions: Vec<(Vec<u32>, PathBuf)> = rd
@@ -141,7 +152,11 @@ pub fn find_root() -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    Err(anyhow!("Creality Print config directory not found"))
+    Err(anyhow!(
+        "Creality Print config directory not found (looked in ~/.var/app/io.github.crealityofficial.CrealityPrint/config, \
+         {} and ~/snap/*/current/.config). Start Creality Print once so it makes its folder.",
+        base.config_dir().display()
+    ))
 }
 
 pub fn parse_info(text: &str) -> Info {
@@ -319,6 +334,16 @@ pub fn first_str(v: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_snap_config_dirs() {
+        let h = std::env::temp_dir().join(format!("fm-snap-test-{}", std::process::id()));
+        fs::create_dir_all(h.join("snap/creality-print/current/.config/Creality/Creality Print/7.3")).unwrap();
+        fs::create_dir_all(h.join("snap/firefox/current/.config")).unwrap();
+        let found = snap_config_dirs(&h, "Creality/Creality Print");
+        fs::remove_dir_all(&h).ok();
+        assert_eq!(found, vec![h.join("snap/creality-print/current/.config/Creality/Creality Print")]);
+    }
 
     #[test]
     fn login_from_user_info_when_conf_has_none() {
