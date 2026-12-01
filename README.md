@@ -74,17 +74,60 @@ all fits together.
 
 ## Download
 
-Get `filament-manager-<version>-linux-x86_64.tar.gz` from the
-[Releases](https://github.com/OddmarDam/filament-manager/releases) page, then:
+Downloads for Linux and Windows are on the [Releases](https://github.com/OddmarDam/filament-manager/releases)
+page. After the first install the app updates itself (**Check for updates…**), so you only do this once.
+
+### Linux
+
+Built on Ubuntu 22.04, so it runs on most current x86-64 distributions (Ubuntu, Debian, Fedora, Mint,
+Arch, ...). It is one program with no other dependencies; the printer list and Tidy also need the `ssh`
+client, which almost every distribution has.
+
+**1. Download** `filament-manager-<version>-linux-x86_64.tar.gz` from the latest release, or in a terminal:
 
 ```
-tar xzf filament-manager-*-linux-x86_64.tar.gz
-cd filament-manager-*-linux-x86_64
-./filament-manager                 # run it
-tools/install-desktop.sh           # optional: menu entry and icon (keep the folder where it is)
+cd ~/Downloads
+gh release download --repo OddmarDam/filament-manager --pattern '*linux*'   # or use the browser
+sha256sum -c filament-manager-*-linux-x86_64.tar.gz.sha256                  # optional: should say OK
 ```
 
-Built on Ubuntu 22.04, so it runs on most current x86-64 distributions.
+**2. Unpack it into a folder of its own.** Use a folder in your home directory with a fixed name, so the
+menu entry keeps working after updates, and so the app can replace itself when it updates (it must be
+able to write there; don't put it in `/opt` or `/usr`):
+
+```
+mkdir -p ~/.local/opt
+tar xzf filament-manager-*-linux-x86_64.tar.gz -C ~/.local/opt
+mv ~/.local/opt/filament-manager-*-linux-x86_64 ~/.local/opt/filament-manager
+```
+
+**3. Add it to the menu** (optional, but recommended): this adds "Filament Manager" with its icon to the
+applications menu (KDE, GNOME, Cinnamon, XFCE, ...), for your user only:
+
+```
+~/.local/opt/filament-manager/tools/install-desktop.sh
+```
+
+**4. Start it** from the menu, or with `~/.local/opt/filament-manager/filament-manager`.
+
+On the first start it finds Creality Print and/or OrcaSlicer by itself. Enter the printer's name or IP in
+the top bar. For the printer list and Tidy, open **Printer access…** once (see Requirements).
+
+**Updating:** **Check for updates…** (or the green "available" button in the top bar) downloads the new
+version, checks its signature and replaces the program in the same folder. To update by hand instead,
+unpack the new download over the old folder.
+
+**Uninstalling:**
+
+```
+rm -rf ~/.local/opt/filament-manager
+rm -f ~/.local/share/applications/filament-manager.desktop
+rm -f ~/.local/share/icons/hicolor/*/apps/filament-manager.*
+```
+
+The app's settings, backups and spool inventory are in `~/.config/filament-manager` and
+`~/.local/share/filament-manager`; delete those too if you don't want to keep them. Your slicer presets
+are not touched.
 
 ### Windows (lightly tested)
 
