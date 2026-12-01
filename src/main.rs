@@ -25,6 +25,7 @@ mod slot_edit;
 mod spoolman;
 mod ui_util;
 mod updater;
+mod watch;
 
 /// Small command line for scripted changes; with no arguments the window opens.
 ///   filament-manager push   "<preset>"            add/update it on the printer's list

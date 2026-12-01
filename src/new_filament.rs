@@ -224,31 +224,6 @@ pub fn validate(store: &CpStore, d: &Draft) -> Result<()> {
     Ok(())
 }
 
-/// Is this slicer running? (It only shows presets written meanwhile after a restart.)
-pub fn slicer_running(slicer: crate::cp_store::Slicer) -> bool {
-    let me = std::process::id().to_string();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
-    rd.flatten().any(|e| {
-        let pid = e.file_name().to_string_lossy().to_string();
-        pid.chars().all(|c| c.is_ascii_digit())
-            && pid != me
-            && std::fs::read(e.path().join("cmdline"))
-                .map(|c| {
-                    let c = String::from_utf8_lossy(&c);
-                    let exe = c.split('\0').next().unwrap_or("");
-                    match slicer {
-                        crate::cp_store::Slicer::CrealityPrint => {
-                            c.starts_with("/app/CrealityPrint") || c.contains("/CrealityPrint\0") || c.contains("bin/CrealityPrint")
-                        }
-                        crate::cp_store::Slicer::Orca => {
-                            let base = exe.rsplit('/').next().unwrap_or("");
-                            base.eq_ignore_ascii_case("orca-slicer") || base.eq_ignore_ascii_case("OrcaSlicer")
-                        }
-                    }
-                })
-                .unwrap_or(false)
-    })
-}
 
 /// Write `<name>.json` + `.info` into the user's filament folder. Returns the JSON path.
 pub fn write(store: &CpStore, d: &Draft, overwrite: bool) -> Result<PathBuf> {

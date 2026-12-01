@@ -16,6 +16,9 @@ pub struct Loaded {
     pub cloud: Option<Vec<CloudItem>>,
     pub printer: Option<PrinterSnapshot>,
     pub rows: Vec<Row>,
+    /// The slicer's user preset folders, and their files' change times when last compared.
+    pub watch_dirs: Vec<std::path::PathBuf>,
+    pub seen: crate::watch::Snapshot,
 }
 
 struct LoadResult {
@@ -52,6 +55,15 @@ pub struct App {
     /// Live print state: polled from Moonraker so printer actions unlock when a print ends.
     state_rx: Option<Receiver<(String, anyhow::Result<crate::printer::PrintStatus>)>>,
     state_at: std::time::Instant,
+    /// Presets the slicer changed on disk since the last load.
+    ext: Vec<crate::watch::Change>,
+    show_ext: bool,
+    /// The preset selected in the "Changed in …" window.
+    ext_sel: usize,
+    watch_at: std::time::Instant,
+    /// Whether the chosen slicer is running (checked in the background every 2 s).
+    slicer_open: bool,
+    running_rx: Option<Receiver<bool>>,
 }
 
 /// Background work started from the detail panel.
@@ -142,6 +154,12 @@ impl App {
             about: false,
             state_rx: None,
             state_at: std::time::Instant::now(),
+            ext: Vec::new(),
+            show_ext: false,
+            ext_sel: 0,
+            watch_at: std::time::Instant::now(),
+            slicer_open: false,
+            running_rx: None,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -211,7 +229,10 @@ impl App {
         let nozzle = self.nozzle();
         let rows = model::build(&Inputs { store: &store, cloud: cloud.as_deref(), printer: printer.as_ref(), nozzle: &nozzle });
         self.selected = None;
-        self.data = Some(Loaded { store, cloud, printer, rows });
+        self.ext.clear();
+        let watch_dirs = crate::watch::dirs(&store);
+        // An empty snapshot makes the first check compare the files with what was just loaded.
+        self.data = Some(Loaded { store, cloud, printer, rows, watch_dirs, seen: Default::default() });
     }
 }
 
@@ -268,6 +289,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.receive();
         self.poll_print_state(&ctx);
+        self.poll_slicer_files(&ctx);
         let loading = self.rx.is_some();
         if loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -420,6 +442,7 @@ impl eframe::App for App {
             if let Some(n) = &self.notice {
                 ui.colored_label(Color32::from_rgb(0x4c, 0xa8, 0x6a), n);
             }
+            self.slicer_bar(ui);
         });
 
         if let Some(j) = top_job {
@@ -641,6 +664,12 @@ impl App {
 
         if let Some(li) = r.local {
             let p = &d.store.user[li];
+            if self.ext.iter().any(|c| c.name == p.name && matches!(c.kind, crate::watch::Kind::Edited(_) | crate::watch::Kind::Removed)) {
+                ui.colored_label(
+                    sev_color(Severity::Warn),
+                    format!("{} changed this preset since the list was loaded: press Reload above to see its new values.", d.store.slicer.name()),
+                );
+            }
             ui.strong(format!("{} preset", d.store.slicer.name()));
             ui.label(match p.origin {
                 Origin::User => format!("inherits: {}", p.inherits().unwrap_or("–")),
@@ -736,6 +765,12 @@ impl App {
                         }
                     }
                     let cloud = in_cloud.filter(|_| cloud_too);
+                    if self.slicer_open {
+                        ui.colored_label(
+                            sev_color(Severity::Warn),
+                            format!("{0} is open: it shows this preset until you restart it. Don't save it in {0} before that, or it comes back.", d.store.slicer.name()),
+                        );
+                    }
                     if !r.slots.is_empty() {
                         ui.colored_label(sev_color(Severity::Warn), format!("It is set on slot {}; the slot keeps its name.", r.slots.join(", ")));
                     }
@@ -1310,6 +1345,147 @@ impl App {
 }
 
 impl App {
+    /// Every 2 s: is the slicer running, and has it changed preset files since the last load?
+    fn poll_slicer_files(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+        ctx.request_repaint_after(EVERY);
+        if let Some(rx) = &self.running_rx {
+            if let Ok(b) = rx.try_recv() {
+                self.slicer_open = b;
+                self.running_rx = None;
+            }
+        }
+        if self.watch_at.elapsed() < EVERY {
+            return;
+        }
+        self.watch_at = std::time::Instant::now();
+        if self.running_rx.is_none() {
+            let (tx, rx) = channel();
+            let slicer = self.settings.slicer;
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::watch::slicer_running(slicer));
+            });
+            self.running_rx = Some(rx);
+        }
+        // The app's own writes are followed by a reload; don't report them as the slicer's.
+        if self.rx.is_some() || self.job_rx.is_some() || self.wizard_rx.is_some() {
+            return;
+        }
+        let Some(d) = self.data.as_mut() else { return };
+        let snap = crate::watch::snapshot(&d.watch_dirs);
+        if snap != d.seen {
+            self.ext = crate::watch::changes(&d.store, &d.watch_dirs);
+            d.seen = snap;
+        }
+    }
+
+    /// Under the top bar: the slicer is open, and/or it changed presets since the last load.
+    fn slicer_bar(&mut self, ui: &mut egui::Ui) {
+        let name = self.settings.slicer.name();
+        if self.slicer_open {
+            ui.colored_label(
+                sev_color(Severity::Warn),
+                format!("{name} is open: presets added or changed here show there after you restart it."),
+            );
+        }
+        if self.ext.is_empty() {
+            return;
+        }
+        let loading = self.rx.is_some();
+        ui.horizontal_wrapped(|ui| {
+            let n = self.ext.len();
+            ui.colored_label(
+                sev_color(Severity::Warn),
+                format!("⚠ {name} changed {n} preset{} since the list was loaded.", if n == 1 { "" } else { "s" }),
+            );
+            if ui.button("Show changes…").clicked() {
+                self.show_ext = true;
+                self.ext_sel = 0;
+            }
+            if gated(ui, &[(loading, BUSY)], egui::Button::new("Reload")).on_hover_text("Read the presets again (the same as ⟳ Refresh)").clicked() {
+                self.notice = None;
+                self.refresh();
+            }
+        });
+        if self.show_ext {
+            let mut open = true;
+            let mut reload = false;
+            egui::Window::new(format!("Changed in {name}"))
+                .open(&mut open)
+                .default_width(520.0)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("{name} changed these presets since the list was loaded. Reload to work with the new values."));
+                    ui.separator();
+                    let sel = self.ext_sel.min(self.ext.len() - 1);
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(200.0);
+                            egui::ScrollArea::vertical().id_salt("ext-list").max_height(380.0).show(ui, |ui| {
+                                for (n, c) in self.ext.iter().enumerate() {
+                                    let what = match &c.kind {
+                                        crate::watch::Kind::Added => "new".to_string(),
+                                        crate::watch::Kind::Removed => "deleted".to_string(),
+                                        crate::watch::Kind::Edited(d) => format!("{} setting{}", d.len(), if d.len() == 1 { "" } else { "s" }),
+                                        crate::watch::Kind::Synced(_) => "uploaded".to_string(),
+                                    };
+                                    let text = format!("{}\n   {what}", c.name);
+                                    if ui.selectable_label(n == sel, text).clicked() {
+                                        self.ext_sel = n;
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            let c = &self.ext[sel];
+                            ui.strong(&c.name);
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().id_salt("ext-detail").max_height(360.0).show(ui, |ui| match &c.kind {
+                                crate::watch::Kind::Edited(diffs) => {
+                                    egui::Grid::new(("ext", &c.name)).striped(true).num_columns(4).show(ui, |ui| {
+                                        for (k, old, new) in diffs {
+                                            ui.monospace(k);
+                                            ui.label(old);
+                                            ui.label("→");
+                                            ui.label(RichText::new(new).strong());
+                                            ui.end_row();
+                                        }
+                                    });
+                                }
+                                crate::watch::Kind::Added => {
+                                    ui.label(format!("A new preset in {name}. Reload to see it in the list."));
+                                }
+                                crate::watch::Kind::Removed => {
+                                    ui.label(format!("Deleted in {name}."));
+                                }
+                                crate::watch::Kind::Synced(id) => {
+                                    ui.label(format!("{name} uploaded it to the cloud (id {id}). No settings changed."));
+                                }
+                            });
+                        });
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if gated(ui, &[(loading, BUSY)], egui::Button::new("Reload")).clicked() {
+                            reload = true;
+                        }
+                        if ui.button("Close").clicked() {
+                            self.show_ext = false;
+                        }
+                    });
+                });
+            if !open {
+                self.show_ext = false;
+            }
+            if reload {
+                self.show_ext = false;
+                self.notice = None;
+                self.refresh();
+            }
+        }
+    }
+
     /// Printing or paused, as of the last poll.
     fn printing(&self) -> bool {
         crate::printer::is_busy(self.data.as_ref().and_then(|d| d.printer.as_ref()).and_then(|p| p.print_state.as_deref()))

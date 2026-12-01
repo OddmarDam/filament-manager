@@ -78,6 +78,13 @@ they show up after a restart. Logged out, it reads presets from `user/default/` 
 Deleting a preset's file is not enough: Creality Print downloads the cloud copy again at its next
 sync. The app's Delete therefore also calls `deleteProfile` with the `.info` `setting_id` (tested
 2026-12-01: the cloud list dropped the preset, and it stayed gone after Creality Print synced).
+With Creality Print open during the delete, the preset also stayed gone after it was closed,
+restarted and synced; it keeps showing it until the restart. (Saving a preset again in Creality
+Print can make a copy named "<name>(1)" with its own cloud id.)
+
+While the app is open it checks the slicer's user preset folders every 2 s (change time and size),
+compares changed files with the loaded presets, and offers a reload. It also shows when the slicer
+is running (`/proc` on Linux, `tasklist` on Windows).
 
 ## Observations without the cloud
 

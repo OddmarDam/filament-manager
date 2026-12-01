@@ -108,7 +108,7 @@ impl Wizard {
             }
         }
         if self.cp_checked.elapsed() > Duration::from_secs(1) {
-            self.cp_running = new_filament::slicer_running(self.slicer);
+            self.cp_running = crate::watch::slicer_running(self.slicer);
             self.cp_checked = Instant::now();
         }
     }
