@@ -89,6 +89,15 @@ reverted (141 back to 140). With `sync_info = update` and `updated_time` = now, 
 edited file instead (cloud time changed, flag cleared, file kept). The app now does that for every
 preset it edits or writes, and a replaced preset keeps its `setting_id`.
 
+No outside trigger can make a running Creality Print reload its presets (source read 2026-12-01:
+`HttpServer.cpp`, `SyncUserPresets.cpp`, `GUI_App.cpp`). Its local web server (port 13666) only
+serves files, a proxy, camera streams and the login callback. `start_sync_user_preset` (download
+from the cloud, then `reloadPresetsInUiThread`) runs only at startup, at login and when "sync user
+presets" is switched on. While running, the sync thread uploads changes from its in-memory presets
+every 100 ms and never re-reads the files. Toggling the sync setting does sync again, but it saves
+its in-memory presets back afterwards, which could overwrite a file the app just edited. A restart
+is the safe way.
+
 While the app is open it checks the slicer's user preset folders every 2 s (change time and size),
 compares changed files with the loaded presets, and offers a reload. It also shows when the slicer
 is running (`/proc` on Linux, `tasklist` on Windows).
