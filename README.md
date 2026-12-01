@@ -37,6 +37,11 @@ all fits together.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH), and clean
   it up: "Remove duplicates" keeps one copy of each filament, "Remove from printer" drops filaments you no
   longer have in the slicer.
+  A filament goes in under its own brand (the preset's vendor), so the touchscreen and the CFS slot show
+  e.g. "Anycubic" instead of "Generic", and the CFS no longer treats two black PLAs of different brands as
+  the same spool for auto-refill. The way to add brands comes from
+  [k2-custom-filament-brands](https://github.com/biycash/k2-custom-filament-brands). To add them as Generic
+  instead, untick "Own brands on the printer" in **Printer access…**.
 - **Print status**: the CFS panel shows what the printer is doing: progress, layer, time left and
   temperatures.
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.

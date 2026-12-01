@@ -95,10 +95,16 @@ fn val(v: &Value) -> String {
     }
 }
 
-/// Own brands on the printer (see the module docs) are still being tested: they are only used
-/// with `FM_CUSTOM_BRANDS=1`. Without it every filament goes in as Generic, as before.
+static OWN_BRANDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether filaments go on the printer's list under their own brand (see the module docs), the
+/// default, or all as Generic. Set from the "Own brands on the printer" setting.
 pub fn custom_brands() -> bool {
-    std::env::var("FM_CUSTOM_BRANDS").is_ok_and(|v| v == "1")
+    OWN_BRANDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_custom_brands(on: bool) {
+    OWN_BRANDS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The printer brand for a preset: its `filament_vendor`, or "Generic" without one.
@@ -466,7 +472,8 @@ mod tests {
     }
 
     #[test]
-    fn own_brands_off_by_default() {
+    fn own_brands_off_gives_generic() {
+        assert!(custom_brands(), "own brands are on by default");
         let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
         let db = printer_db();
         let e = entry_with_brands(&store, "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle", "Anycubic PLA Basic", "#000000", &db, false).unwrap();

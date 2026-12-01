@@ -19,6 +19,9 @@ pub struct Settings {
     /// Don't ask GitHub for a newer release at startup.
     #[serde(default)]
     pub skip_update_check: bool,
+    /// Add filaments to the printer's list as Generic instead of under their own brand.
+    #[serde(default)]
+    pub generic_brand_only: bool,
 }
 
 fn path() -> Option<std::path::PathBuf> {

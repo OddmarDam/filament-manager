@@ -142,6 +142,7 @@ impl App {
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
+        crate::printer_db::set_custom_brands(!app.settings.generic_brand_only);
         app.refresh();
         app
     }
@@ -1299,7 +1300,12 @@ impl App {
         }
         if let Some(a) = &mut self.access {
             let mut open = true;
-            a.show(ctx, &self.host, &mut open);
+            let mut own = !self.settings.generic_brand_only;
+            if a.show(ctx, &self.host, &mut open, &mut own) {
+                self.settings.generic_brand_only = !own;
+                self.settings.save();
+                crate::printer_db::set_custom_brands(own);
+            }
             if !open {
                 self.access = None;
             }
