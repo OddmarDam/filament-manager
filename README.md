@@ -66,11 +66,30 @@ all fits together.
   and/or OrcaSlicer 2.5 (flatpak or `~/.config/OrcaSlicer`). OrcaSlicer 2.5 keeps its system presets in
   binary `.opc` bundles; the app reads the filament presets from them (see `src/orca.rs`).
 - Or Windows with Creality Print 7.x / OrcaSlicer 2.5 in `%APPDATA%` (see below: lightly tested).
-- A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125).
+- A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125). See
+  [Printers](#printers) for which models.
 - For the printer list and Tidy: root access turned on in the printer's settings, and an SSH key the
   printer accepts in `/etc/dropbear/authorized_keys`. **Printer access…** in the top bar installs one
   with the root password, or add your own key there.
 - Turn off "sync user presets" in Creality Print if you don't want presets uploaded to the cloud.
+
+## Printers
+
+| Printer | Status |
+|---|---|
+| K2 Pro + CFS | Tested: this is the printer the app is developed on. |
+| K2 Plus + CFS | Should work: same firmware family, with the same folders and root access. Not tested yet. |
+| K2 + CFS | Should work, for the same reason. Not tested yet. |
+| K2 SE | Not supported yet: it runs Creality's K1 firmware, not the K2 one. |
+| K1, K1C, K1 Max, K1 SE with CFS | Not supported yet: the printer keeps its filament list in another folder (`/usr/data/...` instead of `/mnt/UDISK/...`), and stock K1 firmware has no Moonraker. |
+
+Most of the app doesn't depend on the model: the slicer presets, the cloud comparison and the spools work
+with any printer. The CFS slots, the printer's filament list, print status and Tidy are the parts that
+need a K2-series printer.
+
+Have a K2 Plus or K2? Please open an [issue](https://github.com/OddmarDam/filament-manager/issues) and say
+whether it works, so this table can be updated. Have a K1-series printer with CFS and would like it
+supported? Open an issue too: support is possible, but needs someone with that printer to test it.
 
 ## Download
 
