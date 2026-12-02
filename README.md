@@ -205,6 +205,27 @@ Caveats:
 - **x86-64 only.** There is no Windows on ARM build.
 - The app's own settings, backups and inventory live in `%APPDATA%\filament-manager\`.
 
+## Using it with Creality Print
+
+Both can be open at the same time. The one rule: **Creality Print reads its filament presets only
+when it starts** (OrcaSlicer too).
+
+- **Changes to presets** (New filament, Edit values, saving a calibration, Delete, Copy to the other
+  slicer): make them in Filament Manager, then start the slicer, or restart it if it was open. On
+  Windows, close the slicer first: Windows locks open files more strictly.
+- **Everything else** (CFS slots, the printer's filament list, Tidy, Spools) only talks to the printer
+  or the app's own files, so the slicer can stay open.
+- **Don't edit the same preset in both at once.** Whichever saves last wins. The app notices presets
+  changed in the slicer while it's open, and says when the slicer is running.
+- **Calibrating:** the helper saves each value to the preset and asks you to restart the slicer before
+  the next test, so the test uses the new value.
+- **Creality cloud:** with "Sync user presets" on in Creality Print, the app marks the presets it
+  changes for upload, and Creality Print uploads them the next time it starts or you save a preset.
+  Without that mark, Creality Print would download the older cloud copy over them.
+
+A typical session: open Filament Manager, make the preset changes, start Creality Print, and leave
+both open while printing.
+
 ## Build and run
 
 ```
@@ -225,7 +246,8 @@ filament-manager delete "<preset>" [--printer] # delete the preset (backup first
 filament-manager set    "<preset>" key=value…  # set values in a user preset
 ```
 
-Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/share/filament-manager/spools.json`.
+Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/share/filament-manager/spools.json`
+(or to the shared folder chosen in Settings, together with the calibration log).
 
 ## Cloud
 
