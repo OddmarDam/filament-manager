@@ -14,7 +14,10 @@ mod inventory;
 mod printer_tidy;
 mod ui_extra;
 mod settings;
+mod settings_ui;
+mod shared;
 mod calibration;
+mod compare;
 mod cal_ui;
 mod cloud;
 mod cp_store;
@@ -90,6 +93,7 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    shared::set_folder(&settings::Settings::load().data_folder);
     if !args.is_empty() {
         if let Err(e) = cli(&args) {
             eprintln!("error: {e:#}");

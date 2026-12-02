@@ -169,9 +169,7 @@ impl Access {
         self.rx = Some(rx);
     }
 
-    /// Returns true when the "Own brands" checkbox was changed.
-    pub fn show(&mut self, ctx: &egui::Context, host: &str, open: &mut bool, own_brands: &mut bool) -> bool {
-        let mut brands_changed = false;
+    pub fn show(&mut self, ctx: &egui::Context, host: &str, open: &mut bool) {
         if let Some(rx) = &self.rx {
             if let Ok(r) = rx.try_recv() {
                 self.rx = None;
@@ -242,15 +240,6 @@ impl Access {
                 None => {}
             }
             ui.separator();
-            brands_changed = ui
-                .checkbox(own_brands, "Own brands on the printer")
-                .on_hover_text(
-                    "Filaments added to the printer's list keep their brand (e.g. Anycubic) on the touchscreen, \
-                     and filaments of different brands are not used to refill each other. Off: they go in as \
-                     Generic, like Creality Print does.",
-                )
-                .changed();
-            ui.separator();
             egui::CollapsingHeader::new("Details").id_salt("access-details").show(ui, |ui| {
                 if let Some(p) = key_path() {
                     ui.small(format!("App key: {}{}", p.display(), if has_key { "" } else { " (made on first install)" }));
@@ -264,7 +253,6 @@ impl Access {
                 ui.small("After a firmware update the key may be gone again; install it once more.");
             });
         });
-        brands_changed
     }
 }
 

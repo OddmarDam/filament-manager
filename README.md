@@ -41,18 +41,25 @@ all fits together.
   e.g. "Anycubic" instead of "Generic", and the CFS no longer treats two black PLAs of different brands as
   the same spool for auto-refill. The way to add brands comes from
   [k2-custom-filament-brands](https://github.com/biycash/k2-custom-filament-brands). To add them as Generic
-  instead, untick "Own brands on the printer" in **Printer access…**.
+  instead, untick "Own brands on the printer" in **Settings**.
 - **Print status**: the CFS panel shows what the printer is doing: progress, layer, time left and
   temperatures.
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
+- **Several computers**: in **Settings**, choose a shared folder (a NAS share, Dropbox, OneDrive, Google
+  Drive) for the spool inventory and calibration log, and point every computer at it. A save never
+  overwrites a change made on another computer meanwhile; while the folder can't be reached, the
+  app shows the last copy and doesn't save. Presets travel through the Creality cloud as before.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
 - **Updates**: at startup the app asks GitHub whether a newer release is out (turn it off in the
   Updates window, under the version number in the top bar). "Install and restart" downloads the new
   version, checks it against its `.sha256` file and its signature, and replaces the program in place.
   Only releases signed with the project's release key are installed (`assets/release-signing.pub`).
   `filament-manager update` does the same from a terminal.
-- **Printer access**: sets up the root SSH login the printer list and Tidy need. Type the root password
+- **Printer access** (Settings → Set up access…): sets up the root SSH login the printer list and Tidy need. Type the root password
   once; the app adds its own key to the printer and tests the connection. The password isn't saved.
+- **Settings** (⚙ in the top bar): printer address and model, printer access, own brands, which
+  slicer, the Creality cloud list, the shared folder and update checks in one window. The top bar
+  keeps quick switches for the slicer, printer address and model.
 
 | New filament from SpoolmanDB | Calibration helper |
 |---|---|
@@ -69,7 +76,7 @@ all fits together.
 - A K2-series printer with CFS on your network (websocket port 9999, Moonraker port 7125). See
   [Printers](#printers) for which models.
 - For the printer list and Tidy: root access turned on in the printer's settings, and an SSH key the
-  printer accepts in `/etc/dropbear/authorized_keys`. **Printer access…** in the top bar installs one
+  printer accepts in `/etc/dropbear/authorized_keys`. **Settings → Set up access…** installs one
   with the root password, or add your own key there.
 - Turn off "sync user presets" in Creality Print if you don't want presets uploaded to the cloud.
 
@@ -150,7 +157,7 @@ applications menu (KDE, GNOME, Cinnamon, XFCE, ...), for your user only:
 **4. Start it** from the menu, or with `~/.local/opt/filament-manager/filament-manager`.
 
 On the first start it finds Creality Print and/or OrcaSlicer by itself. Enter the printer's name or IP in
-the top bar. For the printer list and Tidy, open **Printer access…** once (see Requirements).
+the top bar. For the printer list and Tidy, open **Settings → Set up access…** once (see Requirements).
 
 **Updating:** **Check for updates…** (or the green "available" button in the top bar) downloads the new
 version, checks its signature and replaces the program in the same folder. To update by hand instead,
@@ -190,7 +197,7 @@ Caveats:
   protected your PC": choose *More info → Run anyway*. Check the zip against its `.sha256` file
   (`Get-FileHash <zip>`) if you want to be sure it's the one from the release.
 - **SSH (printer list and Tidy) uses Windows' own OpenSSH client.** It's included in Windows 10 (1809 and
-  later) and 11 as the optional feature "OpenSSH Client". **Printer access…** installs the app's own key;
+  later) and 11 as the optional feature "OpenSSH Client". **Settings → Set up access…** installs the app's own key;
   your own key in `%USERPROFILE%\.ssh` works too. Windows' OpenSSH can't share one connection between
   calls, so each SSH step opens a new one. Intrusion prevention on the network (e.g. UniFi IPS) is then
   more likely to block port 22 for a few minutes during a big Tidy.
@@ -222,7 +229,7 @@ Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/sh
 
 ## Cloud
 
-Comparing with the Creality cloud is off by default ("Cloud" checkbox). It uses Creality's unofficial
+Comparing with the Creality cloud is off by default ("Also list my Creality cloud presets" in Settings). It uses Creality's unofficial
 API with the login Creality Print already stored, and only reads.
 
 ## Licence

@@ -1,10 +1,9 @@
-//! Spool inventory: one record per physical spool, in
-//! `~/.local/share/filament-manager/spools.json`.
+//! Spool inventory: one record per physical spool, in `spools.json` in the app's data folder or
+//! the shared folder (see `shared`).
 //! Remaining filament comes from weighing: gross weight minus the empty-spool weight.
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spool {
@@ -53,32 +52,38 @@ impl Spool {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Inventory {
     pub spools: Vec<Spool>,
+    /// When the file had been changed last as this was read; a save refuses to overwrite a
+    /// newer file (another computer sharing the folder saved in between).
+    #[serde(skip)]
+    pub loaded: Option<std::time::SystemTime>,
 }
 
-pub fn path() -> Result<PathBuf> {
-    let d = directories::ProjectDirs::from("", "", "filament-manager").ok_or_else(|| anyhow!("no data dir"))?;
-    std::fs::create_dir_all(d.data_dir())?;
-    Ok(d.data_dir().join("spools.json"))
-}
+const FILE: &str = "spools.json";
 
 impl Inventory {
     pub fn load() -> Result<Self> {
-        let p = path()?;
-        if !p.exists() {
-            return Ok(Inventory::default());
-        }
-        Ok(serde_json::from_str(&std::fs::read_to_string(&p)?)?)
+        let loaded = crate::shared::modified(FILE);
+        let mut inv: Inventory = match crate::shared::read(FILE)? {
+            Some(t) => serde_json::from_str(&t)?,
+            None => Inventory::default(),
+        };
+        inv.loaded = loaded;
+        Ok(inv)
+    }
+
+    /// True when the shared file changed since this was read (another computer saved).
+    pub fn changed_elsewhere(&self) -> bool {
+        crate::shared::stamp(FILE).is_some_and(|t| Some(t) != self.loaded)
     }
 
     /// Write via a temp file and rename; the previous file is kept as `spools.json.bak`.
-    pub fn save(&self) -> Result<()> {
-        let p = path()?;
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        if p.exists() {
-            std::fs::copy(&p, p.with_extension("json.bak"))?;
+    pub fn save(&mut self) -> Result<()> {
+        let now = crate::shared::modified(FILE);
+        if now.is_some() && now != self.loaded {
+            return Err(anyhow!("the spool list was changed on another computer (or in another window) since it was read here; it has been reloaded, so make your change again"));
         }
-        std::fs::rename(&tmp, &p)?;
+        crate::shared::write(FILE, &serde_json::to_string_pretty(self)?)?;
+        self.loaded = crate::shared::modified(FILE);
         Ok(())
     }
 

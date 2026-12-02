@@ -18,6 +18,13 @@ pub struct Helper {
     height: f64,
     push: bool,
     log: Log,
+    /// When the log file had last changed as it was read.
+    log_at: Option<std::time::SystemTime>,
+    /// Shrinkage: designed cube size and measured X, Y, Z.
+    size: f64,
+    mx: f64,
+    my: f64,
+    mz: f64,
     pub working: bool,
     pub error: Option<String>,
     /// Shown after a successful save.
@@ -37,7 +44,12 @@ impl Helper {
             stepv: 0.0,
             height: 0.0,
             push: true,
+            size: 100.0,
+            mx: 0.0,
+            my: 0.0,
+            mz: 0.0,
             log: Log::load(),
+            log_at: Log::stamp(),
             working: false,
             error: None,
             done: None,
@@ -80,15 +92,30 @@ impl Helper {
                 self.tower = true;
                 (self.start, self.stepv, self.height) = (0.0, 0.1, 0.0);
             }
+            Step::Shrinkage => {
+                self.tower = false;
+                (self.size, self.mx, self.my, self.mz) = (100.0, 0.0, 0.0, 0.0);
+            }
+            Step::Tolerance => {
+                self.tower = false;
+            }
         }
+    }
+
+    /// Read the calibration log again (another computer added to it, or the folder changed).
+    pub fn reload_log(&mut self) {
+        self.log = Log::load();
+        self.log_at = Log::stamp();
     }
 
     /// Called by the app once the values are saved.
     pub fn saved(&mut self, msg: &str) {
         self.working = false;
         if let Some(e) = self.pending.take() {
-            let _ = Log::add(&self.preset, e.clone());
-            self.log = Log::load();
+            if let Err(err) = Log::add(&self.preset, e.clone()) {
+                self.error = Some(format!("The values are saved in the preset, but not in the calibration log: {err:#}"));
+            }
+            self.reload_log();
             let next = ORDER.iter().position(|s| *s == e.step).and_then(|i| ORDER.get(i + 1)).copied();
             self.done = Some(format!(
                 "Saved: {}. {msg}\nRestart {} before the next test, so it uses the new value.",
@@ -110,6 +137,9 @@ impl Helper {
 
     /// Returns the values to save (and update on the printer if asked).
     pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, nozzle: &str, on_printer: &dyn Fn(&str) -> bool, printing: bool) -> Option<Save> {
+        if Log::changed_since(self.log_at) {
+            self.reload_log();
+        }
         let mut out = None;
         ui.style_mut().interaction.selectable_labels = false;
         self.slicer = store.slicer;
@@ -176,89 +206,104 @@ impl Helper {
 
             // Current step
             let ui = &mut cols[1];
-            let g = self.step.guide();
-            ui.heading(g.title);
-            ui.label(g.why);
-            ui.add_space(4.0);
-            for (i, line) in g.how.iter().enumerate() {
-                ui.label(format!("{}. {}", i + 1, line.replace("Creality Print", store.slicer.name())));
-            }
-            if store.slicer == crate::cp_store::Slicer::Orca && matches!(self.step, Step::FlowPass1 | Step::FlowPass2) {
-                ui.weak("OrcaSlicer also has \"YOLO\" flow tests in the same menu. Use Pass 1 and Pass 2 here; their numbers work with this calculation.");
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("Enter: {}", g.read)).strong());
+            // Not justified: columns stretch wrapped lines to the full width otherwise.
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+              egui::ScrollArea::vertical().id_salt("cal-step").auto_shrink([false, false]).show(ui, |ui| {
+                let g = self.step.guide();
+                ui.heading(g.title);
+                ui.label(g.why);
+                ui.add_space(4.0);
+                for (i, line) in g.how.iter().enumerate() {
+                    ui.label(format!("{}. {}", i + 1, line.replace("Creality Print", store.slicer.name())));
+                }
+                if store.slicer == crate::cp_store::Slicer::Orca && matches!(self.step, Step::FlowPass1 | Step::FlowPass2) {
+                    ui.weak("OrcaSlicer also has \"YOLO\" flow tests in the same menu. Use Pass 1 and Pass 2 here; their numbers work with this calculation.");
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Enter: {}", g.read)).strong());
+                if self.step == Step::Tolerance {
+                    return; // guidance only
+                }
 
-            if self.step == Step::PressureAdvance {
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.tower, false, "Pattern / line (read the value)");
-                    ui.radio_value(&mut self.tower, true, "Tower (height)");
-                });
-            }
-            ui.horizontal(|ui| {
-                if self.tower {
-                    ui.label("start");
-                    ui.add(egui::DragValue::new(&mut self.start).speed(0.01).max_decimals(4));
-                    ui.label("step / mm");
-                    ui.add(egui::DragValue::new(&mut self.stepv).speed(0.001).max_decimals(4));
-                    ui.label("height mm");
-                    ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.0..=300.0).max_decimals(1));
-                } else {
-                    let (label, speed, decimals) = match self.step {
-                        Step::Temperature => ("°C", 1.0, 0),
-                        Step::FlowPass1 | Step::FlowPass2 => ("block number", 1.0, 0),
-                        _ => ("value", 0.001, 4),
-                    };
-                    ui.label(label);
-                    ui.add(egui::DragValue::new(&mut self.value).speed(speed).max_decimals(decimals));
-                }
-            });
-
-            let input = if self.tower {
-                Input::Tower { start: self.start, step: self.stepv, height: self.height }
-            } else {
-                Input::Value(self.value)
-            };
-            let res = calibration::result(self.step, &cur, &input);
-            match &res {
-                Ok((_, summary)) => {
-                    ui.label(RichText::new(format!("→ {summary}")).color(GREEN));
-                }
-                Err(e) => {
-                    ui.colored_label(RED, e.to_string());
-                }
-            }
-            let mut push = self.push && !printing;
-            if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
-                self.push = push;
-            }
-            ui.horizontal(|ui| {
-                let invalid = res.as_ref().err().map(|e| format!("{e:#}"));
-                let blocked = [(self.working, "Saving…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
-                if crate::ui_util::gated(ui, &blocked, egui::Button::new("Save to the preset")).clicked() {
-                    let (values, summary) = res.as_ref().unwrap().clone();
-                    self.pending = Some(Entry {
-                        step: self.step,
-                        date: chrono::Local::now().format("%Y-%m-%d").to_string(),
-                        input: input.clone(),
-                        values: values.clone(),
-                        summary,
+                if self.step == Step::PressureAdvance {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.tower, false, "Pattern / line (read the value)");
+                        ui.radio_value(&mut self.tower, true, "Tower (height)");
                     });
-                    self.working = true;
-                    self.done = None;
-                    self.error = None;
-                    out = Some(Save { name: self.preset.clone(), values, push: self.push && !printing });
                 }
-                if self.working {
-                    ui.spinner();
+                ui.horizontal(|ui| {
+                    if self.step == Step::Shrinkage {
+                        for (label, v) in [("size", &mut self.size), ("X", &mut self.mx), ("Y", &mut self.my), ("Z", &mut self.mz)] {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(v).speed(0.05).range(0.0..=400.0).max_decimals(2).suffix(" mm"));
+                        }
+                    } else if self.tower {
+                        ui.label("start");
+                        ui.add(egui::DragValue::new(&mut self.start).speed(0.01).max_decimals(4));
+                        ui.label("step / mm");
+                        ui.add(egui::DragValue::new(&mut self.stepv).speed(0.001).max_decimals(4));
+                        ui.label("height mm");
+                        ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.0..=300.0).max_decimals(1));
+                    } else {
+                        let (label, speed, decimals) = match self.step {
+                            Step::Temperature => ("°C", 1.0, 0),
+                            Step::FlowPass1 | Step::FlowPass2 => ("block number", 1.0, 0),
+                            _ => ("value", 0.001, 4),
+                        };
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(&mut self.value).speed(speed).max_decimals(decimals));
+                    }
+                });
+
+                let input = if self.step == Step::Shrinkage {
+                    Input::Measured { size: self.size, x: self.mx, y: self.my, z: self.mz }
+                } else if self.tower {
+                    Input::Tower { start: self.start, step: self.stepv, height: self.height }
+                } else {
+                    Input::Value(self.value)
+                };
+                let res = calibration::result(self.step, &cur, &input);
+                match &res {
+                    Ok((_, summary)) => {
+                        ui.label(RichText::new(format!("→ {summary}")).color(GREEN));
+                    }
+                    Err(e) => {
+                        ui.colored_label(RED, e.to_string());
+                    }
                 }
+                let mut push = self.push && !printing;
+                if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
+                    self.push = push;
+                }
+                ui.horizontal(|ui| {
+                    let invalid = res.as_ref().err().map(|e| format!("{e:#}"));
+                    let blocked = [(self.working, "Saving…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+                    if crate::ui_util::gated(ui, &blocked, egui::Button::new("Save to the preset")).clicked() {
+                        let (values, summary) = res.as_ref().unwrap().clone();
+                        self.pending = Some(Entry {
+                            step: self.step,
+                            date: chrono::Local::now().format("%Y-%m-%d").to_string(),
+                            input: input.clone(),
+                            values: values.clone(),
+                            summary,
+                        });
+                        self.working = true;
+                        self.done = None;
+                        self.error = None;
+                        out = Some(Save { name: self.preset.clone(), values, push: self.push && !printing });
+                    }
+                    if self.working {
+                        ui.spinner();
+                    }
+                });
+                if let Some(d) = &self.done {
+                    ui.colored_label(GREEN, d);
+                }
+                if let Some(e) = &self.error {
+                    ui.colored_label(RED, e);
+                }
+              });
             });
-            if let Some(d) = &self.done {
-                ui.colored_label(GREEN, d);
-            }
-            if let Some(e) = &self.error {
-                ui.colored_label(RED, e);
-            }
         });
         out
     }

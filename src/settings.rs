@@ -22,6 +22,13 @@ pub struct Settings {
     /// Add filaments to the printer's list as Generic instead of under their own brand.
     #[serde(default)]
     pub generic_brand_only: bool,
+    /// Width of the details panel on the right, as last set by dragging it.
+    #[serde(default)]
+    pub detail_width: Option<f32>,
+    /// Folder for the spool inventory and calibration log, shared between computers (NAS share,
+    /// Dropbox, ...). Empty = the app's own data folder.
+    #[serde(default)]
+    pub data_folder: String,
 }
 
 fn path() -> Option<std::path::PathBuf> {

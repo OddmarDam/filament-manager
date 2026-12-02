@@ -60,9 +60,9 @@ pub(crate) fn ssh(host: &str, cmd: &str, stdin: Option<&[u8]>) -> Result<String>
         let hint = if err.contains("timed out") || err.contains("Connection refused") {
             " (is root access on, and does the network let port 22 through? Intrusion prevention may block repeated SSH)"
         } else if err.contains("Permission denied") {
-            " (the printer has no key from this computer yet: open Printer access… to install one with the root password)"
+            " (the printer has no key from this computer yet: open Settings → Set up access… to install one with the root password)"
         } else if err.contains("IDENTIFICATION HAS CHANGED") || err.contains("Host key verification failed") {
-            " (the printer's host key changed, e.g. after a firmware update: open Printer access… to forget the old one)"
+            " (the printer's host key changed, e.g. after a firmware update: open Settings → Set up access… to forget the old one)"
         } else {
             ""
         };

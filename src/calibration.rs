@@ -9,6 +9,10 @@
 //!   changes PA with height: `start + height_mm * step`.
 //! - Max flowrate: a tower whose volumetric speed rises with height: `start + height_mm * step`.
 //! - Retraction distance: a tower; read the distance at the cleanest height.
+//! - Shrinkage: measure a printed cube; `filament_shrink` (X/Y) and
+//!   `filament_shrinkage_compensation_z` are "measured / designed" in percent, e.g. 99.5%.
+//! - Tolerance test: only guidance; its result belongs in the process preset (X-Y hole
+//!   compensation), which this app doesn't edit.
 
 use crate::cp_store::{CpStore, first_str};
 use anyhow::{Result, anyhow};
@@ -23,9 +27,20 @@ pub enum Step {
     PressureAdvance,
     MaxFlow,
     Retraction,
+    Shrinkage,
+    Tolerance,
 }
 
-pub const ORDER: [Step; 6] = [Step::Temperature, Step::FlowPass1, Step::FlowPass2, Step::PressureAdvance, Step::MaxFlow, Step::Retraction];
+pub const ORDER: [Step; 8] = [
+    Step::Temperature,
+    Step::FlowPass1,
+    Step::FlowPass2,
+    Step::PressureAdvance,
+    Step::MaxFlow,
+    Step::Shrinkage,
+    Step::Retraction,
+    Step::Tolerance,
+];
 
 pub struct Guide {
     pub title: &'static str,
@@ -79,7 +94,8 @@ impl Step {
                 how: &[
                     "Restart Creality Print if you changed the flow since it started.",
                     "Select this filament preset and its CFS slot.",
-                    "Calibration ▸ Pressure advance. Choose \"Pattern\" (or \"Line\") with the default range 0 – 0.08 / 0.1, and press OK.",
+                    "Calibration ▸ Pressure advance. Extruder type: DDE (the K2 Pro is direct drive). Method: \"PA Pattern\" (or \"PA Line\").",
+                    "Set Start PA 0, End PA 0.08, PA step 0.005 (the step must be smaller than the range), and press OK.",
                     "Print it. Each pattern or line has its PA value printed next to it.",
                     "With \"Tower\" instead: measure the height (mm) where the corners look best.",
                 ],
@@ -107,6 +123,28 @@ impl Step {
                 ],
                 read: "Start and step from the dialog, and the height (mm) with clean travel.",
             },
+            Step::Shrinkage => Guide {
+                title: "Shrinkage",
+                optional: true,
+                why: "Some filaments shrink as they cool, so parts come out slightly small. It matters most for PETG, ABS/ASA, nylon and filled filaments (CF, GF); PLA rarely needs it.",
+                how: &[
+                    "Print a calibration cube of 50–100 mm with this filament (scale up a 20 mm cube if that's what you have; small cubes hide shrinkage).",
+                    "Let it cool completely, then measure X, Y and Z with calipers across the middle of each side.",
+                ],
+                read: "The cube's designed size and the X, Y and Z you measured (mm).",
+            },
+            Step::Tolerance => Guide {
+                title: "Tolerance test",
+                optional: true,
+                why: "Shows how tightly holes and pegs fit. The result belongs in the process (print) preset, not this filament, so it applies to every filament: do it once per printer and nozzle.",
+                how: &[
+                    "Calibration ▸ Tolerance Test. It loads a test model; slice and print it with your usual process preset.",
+                    "Try each peg in its hole; the tolerance is printed next to each one.",
+                    "If only the loose ones fit, holes come out too small: raise Quality ▸ Precision ▸ X-Y hole compensation a little (e.g. +0.05 mm). If even the tightest one wobbles, lower it.",
+                    "Make that change in Creality Print's process preset and save it there.",
+                ],
+                read: "Nothing to enter here: this app doesn't change process presets.",
+            },
         }
     }
 }
@@ -118,6 +156,8 @@ pub enum Input {
     Value(f64),
     /// Tower: start + height_mm * step.
     Tower { start: f64, step: f64, height: f64 },
+    /// A printed cube: designed size and measured X, Y, Z (mm).
+    Measured { size: f64, x: f64, y: f64, z: f64 },
 }
 
 /// Current values relevant to calibration.
@@ -128,6 +168,9 @@ pub struct Current {
     pub max_volumetric: f64,
     pub nozzle: f64,
     pub retraction: f64,
+    /// `filament_shrink` and `filament_shrinkage_compensation_z`, in percent.
+    pub shrink_xy: f64,
+    pub shrink_z: f64,
 }
 
 pub fn current(store: &CpStore, preset: &str) -> Option<Current> {
@@ -140,6 +183,8 @@ pub fn current(store: &CpStore, preset: &str) -> Option<Current> {
         max_volumetric: n("filament_max_volumetric_speed", 12.0),
         nozzle: n("nozzle_temperature", 210.0),
         retraction: n("filament_retraction_length", 0.8),
+        shrink_xy: n("filament_shrink", 100.0),
+        shrink_z: n("filament_shrinkage_compensation_z", 100.0),
     })
 }
 
@@ -158,6 +203,7 @@ pub fn result(step: Step, cur: &Current, input: &Input) -> Result<(Vec<(String, 
     let tower = |i: &Input| match i {
         Input::Tower { start, step, height } => start + height * step,
         Input::Value(v) => *v,
+        Input::Measured { .. } => f64::NAN,
     };
     match step {
         Step::Temperature => {
@@ -214,6 +260,29 @@ pub fn result(step: Step, cur: &Current, input: &Input) -> Result<(Vec<(String, 
                 format!("retraction {} → {} mm", fmt(cur.retraction), fmt(d)),
             ))
         }
+        Step::Shrinkage => {
+            let Input::Measured { size, x, y, z } = *input else { return Err(anyhow!("enter the cube's size and measurements")) };
+            if size < 10.0 {
+                return Err(anyhow!("enter the cube's designed size (mm)"));
+            }
+            if x <= 0.0 || y <= 0.0 || z <= 0.0 {
+                return Err(anyhow!("enter the measured X, Y and Z"));
+            }
+            // The cube was printed with the current compensation, so scale from that.
+            let xy = r(cur.shrink_xy * (x + y) / 2.0 / size, 2);
+            let zz = r(cur.shrink_z * z / size, 2);
+            if !(90.0..=110.0).contains(&xy) || !(90.0..=110.0).contains(&zz) {
+                return Err(anyhow!("more than 10 % off: check the size and the measurements"));
+            }
+            Ok((
+                vec![
+                    ("filament_shrink".into(), format!("{}%", fmt(xy))),
+                    ("filament_shrinkage_compensation_z".into(), format!("{}%", fmt(zz))),
+                ],
+                format!("shrinkage X/Y {}% → {}%, Z {}% → {}%", fmt(cur.shrink_xy), fmt(xy), fmt(cur.shrink_z), fmt(zz)),
+            ))
+        }
+        Step::Tolerance => Err(anyhow!("nothing to save: change X-Y hole compensation in the process preset")),
     }
 }
 
@@ -228,25 +297,28 @@ pub struct Entry {
     pub summary: String,
 }
 
-/// `~/.local/share/filament-manager/calibrations.json`: preset name -> results, newest last.
+/// `calibrations.json` (app data folder or the shared folder): preset name -> results, newest last.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Log(pub BTreeMap<String, Vec<Entry>>);
 
-fn log_path() -> Result<std::path::PathBuf> {
-    let d = directories::ProjectDirs::from("", "", "filament-manager").ok_or_else(|| anyhow!("no data dir"))?;
-    std::fs::create_dir_all(d.data_dir())?;
-    Ok(d.data_dir().join("calibrations.json"))
-}
+const LOG_FILE: &str = "calibrations.json";
 
 impl Log {
     pub fn load() -> Self {
-        log_path().ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        crate::shared::read(LOG_FILE).ok().flatten().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
+    /// Reads the file again first, so entries another computer added meanwhile are kept.
     pub fn add(preset: &str, e: Entry) -> Result<()> {
         let mut l = Self::load();
         l.0.entry(preset.to_string()).or_default().push(e);
-        std::fs::write(log_path()?, serde_json::to_string_pretty(&l)?)?;
-        Ok(())
+        crate::shared::write(LOG_FILE, &serde_json::to_string_pretty(&l)?)
+    }
+    /// True when the shared log changed after `since`.
+    pub fn changed_since(since: Option<std::time::SystemTime>) -> bool {
+        crate::shared::stamp(LOG_FILE).is_some_and(|t| Some(t) != since)
+    }
+    pub fn stamp() -> Option<std::time::SystemTime> {
+        crate::shared::modified(LOG_FILE)
     }
     pub fn last(&self, preset: &str, step: Step) -> Option<&Entry> {
         self.0.get(preset)?.iter().rev().find(|e| e.step == step)
@@ -257,8 +329,20 @@ impl Log {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shrinkage_from_a_cube() {
+        let cur = Current { shrink_xy: 100.0, shrink_z: 100.0, ..Default::default() };
+        let (v, _) = result(Step::Shrinkage, &cur, &Input::Measured { size: 100.0, x: 99.4, y: 99.6, z: 99.8 }).unwrap();
+        assert_eq!(v, vec![("filament_shrink".to_string(), "99.5%".to_string()), ("filament_shrinkage_compensation_z".to_string(), "99.8%".to_string())]);
+        // Printed with 99.5 % already and still 0.2 % small: compensate further.
+        let cur = Current { shrink_xy: 99.5, shrink_z: 100.0, ..Default::default() };
+        let (v, _) = result(Step::Shrinkage, &cur, &Input::Measured { size: 50.0, x: 49.9, y: 49.9, z: 50.0 }).unwrap();
+        assert_eq!(v[0].1, "99.3%");
+        assert!(result(Step::Tolerance, &cur, &Input::Value(0.0)).is_err());
+    }
+
     fn cur() -> Current {
-        Current { flow_ratio: 0.98, pressure_advance: 0.035, max_volumetric: 12.0, nozzle: 210.0, retraction: 0.8 }
+        Current { flow_ratio: 0.98, pressure_advance: 0.035, max_volumetric: 12.0, nozzle: 210.0, retraction: 0.8, shrink_xy: 100.0, shrink_z: 100.0 }
     }
 
     #[test]

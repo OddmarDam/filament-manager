@@ -133,6 +133,7 @@ mod tests {
             auto_refill: None,
             print_state: None,
             status: None,
+            ..Default::default()
         };
         (store, snap)
     }

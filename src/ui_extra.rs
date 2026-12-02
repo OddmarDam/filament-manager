@@ -139,8 +139,11 @@ pub struct Spools {
     pub loading_slot: bool,
 }
 
-/// "CFS A" for slot 0 of the CFS.
+/// "CFS A" for slot 0 of the CFS, "Spool holder" for the external one.
 pub fn slot_location(slot: &crate::printer::Slot) -> String {
+    if slot.external {
+        return "Spool holder".into();
+    }
     format!("CFS {}", (b'A' + slot.slot as u8) as char)
 }
 
@@ -206,7 +209,18 @@ impl Spools {
 
     fn save(&mut self) {
         if let Err(e) = self.inv.save() {
-            self.error = Some(format!("saving spools.json: {e:#}"));
+            self.error = Some(format!("Not saved: {e:#}"));
+            if self.inv.changed_elsewhere() || e.to_string().contains("another computer") {
+                self.reload();
+            }
+        }
+    }
+
+    /// Read the spool list again (it changed on another computer, or the folder changed).
+    pub fn reload(&mut self) {
+        match Inventory::load() {
+            Ok(i) => self.inv = i,
+            Err(e) => self.error = Some(format!("couldn't read spools.json: {e:#}")),
         }
     }
 
@@ -232,6 +246,12 @@ impl Spools {
 
     /// Draws the window's contents; the caller puts it in its own OS window.
     pub fn ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: Option<&PrinterSnapshot>) {
+        if self.inv.changed_elsewhere() {
+            self.reload();
+        }
+        if let Some(p) = crate::shared::problem() {
+            ui.colored_label(egui::Color32::from_rgb(0xd9, 0x8a, 0x2b), p);
+        }
         if let Some(rx) = &self.db_rx {
             if let Ok(r) = rx.try_recv() {
                 self.db_rx = None;

@@ -46,7 +46,7 @@ impl Filament {
         (h.len() == 6).then(|| format!("#{}", h.to_ascii_lowercase()))
     }
     /// Key for "same product line, different colour".
-    fn line_key(&self) -> String {
+    pub fn line_key(&self) -> String {
         format!(
             "{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}",
             self.manufacturer, self.material, self.density, self.extruder_temp, self.bed_temp, self.spool_weight, self.finish, self.diameter, self.glow

@@ -43,6 +43,7 @@ pub struct App {
     wizard_rx: Option<Receiver<Result<String, String>>>,
     job_rx: Option<Receiver<Result<String, String>>>,
     cal: Option<Calibrate>,
+    compare: Option<crate::compare::Compare>,
     tidy: Option<Tidy>,
     spools: Option<Spools>,
     inventory: Inventory,
@@ -52,6 +53,7 @@ pub struct App {
     access: Option<crate::access::Access>,
     updater: crate::updater::Updater,
     about: bool,
+    settings_win: Option<crate::settings_ui::SettingsWin>,
     /// Live print state: polled from Moonraker so printer actions unlock when a print ends.
     state_rx: Option<Receiver<(String, anyhow::Result<crate::printer::PrintStatus>)>>,
     state_at: std::time::Instant,
@@ -77,6 +79,8 @@ pub enum Job {
     DeleteCloud(String),
     /// Opens the "Edit values" window (no background work).
     Edit(String),
+    /// Opens the SpoolmanDB comparison for this preset.
+    Compare(String),
     /// Opens the calibration helper for this preset.
     Calibrate(String),
     Save(crate::calibrate::Save),
@@ -146,6 +150,7 @@ impl App {
             wizard_rx: None,
             job_rx: None,
             cal: None,
+            compare: None,
             tidy: None,
             spools: None,
             inventory: Inventory::load().unwrap_or_default(),
@@ -154,6 +159,7 @@ impl App {
             access: None,
             updater: crate::updater::Updater::new(false),
             about: false,
+            settings_win: None,
             state_rx: None,
             state_at: std::time::Instant::now(),
             ext: Vec::new(),
@@ -333,10 +339,6 @@ impl eframe::App for App {
                     self.settings.save();
                     self.refresh();
                 }
-                if self.settings.slicer == cp_store::Slicer::CrealityPrint && ui.checkbox(&mut self.settings.compare_cloud, "Cloud").on_hover_text("Also compare with your Creality cloud presets (unofficial API, uses Creality Print's login)").changed() {
-                    self.settings.save();
-                    self.refresh();
-                }
                 if gated(ui, &[(loading, "Loading…")], egui::Button::new("⟳ Refresh")).clicked() {
                     self.refresh();
                 }
@@ -374,17 +376,20 @@ impl eframe::App for App {
                         self.updater.open = true;
                     }
                 }
+                if ui.button("⚙ Settings…").on_hover_text("Printer, slicer, sharing between computers, updates").clicked() {
+                    self.settings_win.get_or_insert_with(Default::default);
+                }
                 if ui.small_button(format!("ⓘ v{}", crate::updater::CURRENT)).on_hover_text("About Filament Manager: version, updates, links").clicked() {
                     self.about = true;
-                }
-                if gated(ui, &[(self.access.is_some(), "The Printer access window is already open.")], egui::Button::new("Printer access…")).on_hover_text("Set up and test the SSH login the printer list and Tidy need").clicked() {
-                    self.access = Some(crate::access::Access::new());
                 }
                 if let Some(d) = &self.data {
                     ui.separator();
                     if let Some(dir) = crate::sim::dir() {
                         ui.colored_label(Color32::from_rgb(0xd0, 0x80, 0x00), RichText::new("SIMULATED PRINTER").strong())
                             .on_hover_text(format!("FM_SIMULATE is set: printer reads and writes go to {}, not to a printer.", dir.display()));
+                    }
+                    if let Some(p) = crate::shared::problem() {
+                        ui.colored_label(Color32::from_rgb(0xd0, 0x80, 0x00), "Shared folder offline").on_hover_text(p);
                     }
                     let p = d.printer.as_ref();
                     ui.label(format!(
@@ -420,7 +425,7 @@ impl eframe::App for App {
                                             ui.small(format!("{n} (×{})", p.materials.iter().filter(|m| &m.name == n).count()));
                                         }
                                     });
-                                    ui.small("The list is backed up first. The touchscreen restarts once (about 30 s). Needs root SSH (Printer access).");
+                                    ui.small("The list is backed up first. The touchscreen restarts once (about 30 s). Needs root SSH (Settings → Set up access).");
                                     ui.horizontal(|ui| {
                                         if gated(ui, &[busy, printing], egui::Button::new("Remove duplicates")).clicked() {
                                             top_job = Some(Job::CleanPrinter { remove: vec![], dedupe: dups.clone() });
@@ -458,7 +463,11 @@ impl eframe::App for App {
                 ui.label("printer not loaded");
                 return;
             };
-            for s in &snap.slots {
+            if snap.cfs_connected == Some(false) {
+                ui.weak("CFS not connected");
+                ui.add_space(4.0);
+            }
+            for s in snap.slots.iter().chain(snap.external.iter()) {
                 ui.horizontal(|ui| {
                     ui.monospace(s.label());
                     dot(ui, if s.loaded { hex_color(&s.color) } else { None });
@@ -475,6 +484,7 @@ impl eframe::App for App {
                         ui.add(egui::Label::new(text).truncate()).on_hover_text(name);
                     });
                     let blocked = [
+                        (s.external, "Set the spool holder's filament on the printer's touchscreen."),
                         (!s.loaded, "No filament loaded. The CFS only accepts settings for a loaded slot."),
                         (self.editor.is_some(), "A slot editor is already open."),
                         (self.write_rx.is_some(), BUSY),
@@ -532,12 +542,22 @@ impl eframe::App for App {
         self.wizard_window(&ctx);
         self.extra_windows(&ctx);
 
-        egui::Panel::right("detail").resizable(true).default_size(380.0).show(ui, |ui| {
+        // Starts at the width it had last time, else about a third of the window (at least 500).
+        let width = self.settings.detail_width.unwrap_or_else(|| (ctx.content_rect().width() * 0.34).max(500.0));
+        let panel = egui::Panel::right("detail").resizable(true).default_size(width).min_size(300.0).show(ui, |ui| {
             let act = egui::ScrollArea::vertical().show(ui, |ui| self.detail(ui)).inner;
             if let Some(a) = act {
                 self.run_job(a);
             }
         });
+        // Remember a new width once the drag has ended.
+        let w = panel.response.rect.width();
+        if !ctx.input(|i| i.pointer.any_down()) && self.settings.detail_width.is_none_or(|old| (old - w).abs() > 2.0) {
+            if self.settings.detail_width.is_some() || (w - width).abs() > 2.0 {
+                self.settings.detail_width = Some(w);
+                self.settings.save();
+            }
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -719,6 +739,12 @@ impl App {
                 }
                 if gated(ui, &[busy], egui::Button::new("Calibrate…")).on_hover_text("This filament in the step-by-step calibration helper").clicked() {
                     job = Some(Job::Calibrate(p.name.clone()));
+                }
+                if gated(ui, &[busy], egui::Button::new("Compare…"))
+                    .on_hover_text("Compare with the maker's values in SpoolmanDB, and choose which to adopt")
+                    .clicked()
+                {
+                    job = Some(Job::Compare(p.name.clone()));
                 }
                 let other = d.store.slicer.other().name();
                 let missing = format!("{other} isn't installed (no {other} settings folder found).");
@@ -1231,6 +1257,12 @@ impl App {
             self.calib = Some(crate::cal_ui::Helper::new(name));
             return;
         }
+        if let Job::Compare(name) = &job {
+            if let Some(p) = d.store.find(name) {
+                self.compare = Some(crate::compare::Compare::new(name, d.store.resolve(p)));
+            }
+            return;
+        }
         if let Job::Edit(name) = &job {
             let on_printer = d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == *name) && !r.printer.is_empty());
             self.cal = Calibrate::new(&d.store, name, on_printer);
@@ -1252,7 +1284,7 @@ impl App {
                             .unwrap_or_else(|| "#000000".into());
                         crate::printer_db::add_filament(&host, &store, &name, &slot_edit::display_name(&name), &color)
                     }
-                    Job::Edit(_) | Job::Calibrate(_) => unreachable!(),
+                    Job::Edit(_) | Job::Calibrate(_) | Job::Compare(_) => unreachable!(),
                     Job::Save(save) => {
                         let kv: Vec<(&str, &str)> = save.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                         let b = crate::new_filament::set_values(&store, &save.name, &kv)?;
@@ -1337,6 +1369,10 @@ impl App {
                     c.working = false;
                     c.error = Some(e.clone());
                 }
+                if let Some(c) = &mut self.compare {
+                    c.working = false;
+                    c.error = Some(e.clone());
+                }
                 if let Some(t) = &mut self.tidy {
                     t.working = false;
                 }
@@ -1345,6 +1381,7 @@ impl App {
         }
         if ok {
             self.cal = None;
+            self.compare = None;
             self.tidy = None;
         }
         self.refresh();
@@ -1529,13 +1566,20 @@ impl App {
     }
 
     fn extra_windows(&mut self, ctx: &egui::Context) {
+        if crate::shared::folder().is_some() {
+            // Notice changes saved on another computer even while nobody touches this window.
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            if self.inventory.changed_elsewhere() {
+                self.inventory = Inventory::load().unwrap_or_default();
+            }
+        }
         let busy = self.job_rx.is_some();
         let printing = self.printing();
         let nozzle = self.nozzle();
         if let (Some(h), Some(d)) = (&mut self.calib, &self.data) {
             let mut open = true;
             let on_printer = |name: &str| d.rows.iter().any(|r| r.local.is_some_and(|i| d.store.user[i].name == name) && !r.printer.is_empty());
-            let save = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("calibrate"), own_window("Calibrate", [980.0, 640.0]), |ui, _| {
+            let save = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("calibrate"), own_window("Calibrate", [980.0, 720.0]), |ui, _| {
                 let r = egui::CentralPanel::default().show(ui, |ui| h.ui(ui, &d.store, &nozzle, &on_printer, printing)).inner;
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     open = false;
@@ -1548,6 +1592,17 @@ impl App {
                 if busy {
                     h.failed("another change is still running; try again in a moment");
                 } else {
+                    self.run_job(Job::Save(s));
+                }
+            }
+        }
+        if let Some(c) = &mut self.compare {
+            let mut open = true;
+            let save = c.show(ctx, &mut open);
+            if !open && !c.working {
+                self.compare = None;
+            } else if let Some(s) = save {
+                if !busy {
                     self.run_job(Job::Save(s));
                 }
             }
@@ -1586,14 +1641,45 @@ impl App {
         }
         if let Some(a) = &mut self.access {
             let mut open = true;
-            let mut own = !self.settings.generic_brand_only;
-            if a.show(ctx, &self.host, &mut open, &mut own) {
-                self.settings.generic_brand_only = !own;
-                self.settings.save();
-                crate::printer_db::set_custom_brands(own);
-            }
+            a.show(ctx, &self.host, &mut open);
             if !open {
                 self.access = None;
+            }
+        }
+        if self.settings_win.is_some() {
+            let mut open = true;
+            let loading = self.rx.is_some();
+            let machine = self.machine();
+            let machines = self.data.as_ref().map(|d| d.store.machines.clone()).unwrap_or_default();
+            let win = self.settings_win.as_mut().unwrap();
+            let out = win.show(ctx, &mut open, &mut self.settings, crate::settings_ui::Ctx { host: &mut self.host, machines: &machines, machine, loading });
+            if !open {
+                self.settings_win = None;
+            }
+            if out.brands {
+                crate::printer_db::set_custom_brands(!self.settings.generic_brand_only);
+            }
+            if out.data_moved {
+                self.inventory = Inventory::load().unwrap_or_default();
+                if let Some(sp) = &mut self.spools {
+                    sp.reload();
+                }
+                if let Some(h) = &mut self.calib {
+                    h.reload_log();
+                }
+            }
+            if out.open_access && self.access.is_none() {
+                self.access = Some(crate::access::Access::new());
+            }
+            if out.open_updates {
+                self.updater.open = true;
+                if self.updater.available.is_none() && !self.updater.busy() {
+                    self.updater.check();
+                }
+            }
+            if out.refresh && !loading {
+                self.notice = None;
+                self.refresh();
             }
         }
         if let Some(t) = &mut self.tidy {

@@ -150,7 +150,7 @@ pub fn build(inp: &Inputs) -> Vec<Row> {
                 });
             }
         }
-        for s in snap.slots.iter().filter(|s| s.loaded && !s.name.is_empty()) {
+        for s in snap.slots.iter().chain(snap.external.iter()).filter(|s| s.loaded && !s.name.is_empty()) {
             // Prefer a row that is also on the printer; names are not unique.
             let idx = rows
                 .iter()
@@ -230,6 +230,7 @@ mod tests {
             auto_refill: None,
             print_state: None,
             status: None,
+            ..Default::default()
         };
         let rows = build(&Inputs { store: &store, cloud: Some(&cloud), printer: Some(&snap), nozzle: "0.4" });
         let get = |n: &str| rows.iter().find(|r| r.name == n).unwrap_or_else(|| panic!("no row {n}"));
@@ -268,7 +269,7 @@ mod tests {
         materials.push(PrinterMaterial { name: "Anycubic PLA Basic".into(), ..materials[0].clone() });
         let mut slots = slots;
         slots[1].name = "Anycubic PLA Basic".into();
-        let snap = PrinterSnapshot { materials, slots, humidity, auto_refill: None, print_state: None, status: None };
+        let snap = PrinterSnapshot { materials, slots, humidity, auto_refill: None, print_state: None, status: None, ..Default::default() };
         let rows = build(&Inputs { store: &store, cloud: None, printer: Some(&snap), nozzle: "0.4" });
         let get = |n: &str| rows.iter().find(|r| r.name == n).unwrap();
         assert_eq!(get("Elegoo PLA").printer.len(), 2);

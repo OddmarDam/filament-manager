@@ -18,6 +18,7 @@ pub struct Create {
 #[derive(PartialEq, Clone, Copy)]
 enum Source {
     Spoolman,
+    System,
     Manual,
     File,
 }
@@ -38,6 +39,8 @@ pub struct Wizard {
     // From scratch
     m_vendor: String,
     m_material: String,
+    // From a system profile
+    s_query: String,
     // From file
     f_path: String,
     downloads: Vec<PathBuf>,
@@ -68,6 +71,7 @@ impl Wizard {
             picked: None,
             m_vendor: String::new(),
             m_material: "PLA".into(),
+            s_query: String::new(),
             f_path: String::new(),
             downloads: crate::import::recent_downloads(8),
             draft: None,
@@ -137,7 +141,7 @@ impl Wizard {
         {
             {
                 ui.horizontal(|ui| {
-                    for (s, label) in [(Source::Spoolman, "From SpoolmanDB"), (Source::Manual, "From scratch"), (Source::File, "From a profile file")] {
+                    for (s, label) in [(Source::Spoolman, "From SpoolmanDB"), (Source::System, "From a system profile"), (Source::Manual, "From scratch"), (Source::File, "From a profile file")] {
                         if ui.selectable_label(self.source == s, label).clicked() && self.source != s {
                             self.source = s;
                             self.draft = None;
@@ -149,6 +153,7 @@ impl Wizard {
                 ui.separator();
                 match self.source {
                     Source::Spoolman => self.spoolman_ui(ui, store, printer),
+                    Source::System => self.system_ui(ui, store, printer),
                     Source::Manual => self.manual_ui(ui, store, printer),
                     Source::File => self.file_ui(ui, store, printer),
                 }
@@ -216,12 +221,64 @@ impl Wizard {
         }
     }
 
+    fn system_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
+        ui.label(format!(
+            "For a filament nobody has data for: start from the closest of {}'s own presets for this printer (e.g. a Hyper PLA or a Generic PETG), and calibrate from there.",
+            store.slicer.name()
+        ));
+        ui.horizontal(|ui| {
+            ui.label("Brand");
+            ui.add(egui::TextEdit::singleline(&mut self.m_vendor).hint_text("brand on the spool").desired_width(180.0));
+            ui.label("Search");
+            ui.add(egui::TextEdit::singleline(&mut self.s_query).hint_text("e.g. petg, hyper, silk").desired_width(200.0));
+        });
+        let words: Vec<String> = self.s_query.split_whitespace().map(str::to_lowercase).collect();
+        let mut list: Vec<(&str, String, String)> = store
+            .system_for_printer(printer)
+            .filter(|p| !p.is_abstract())
+            .map(|p| {
+                let eff = store.resolve(p);
+                let t = crate::cp_store::first_str(eff.get("filament_type")).unwrap_or_default();
+                let temp = crate::cp_store::first_str(eff.get("nozzle_temperature")).unwrap_or_default();
+                (p.name.as_str(), t, temp)
+            })
+            .filter(|(n, t, _)| {
+                let hay = format!("{n} {t}").to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+        let no_brand = self.m_vendor.trim().is_empty();
+        if no_brand {
+            ui.colored_label(egui::Color32::from_rgb(0xd9, 0x8a, 0x2b), "Type the brand first (e.g. Copymaster3D); then click a preset below.");
+        } else {
+            ui.weak("Click the preset closest to your filament.");
+        }
+        let h = if self.draft.is_some() { (ui.available_height() * 0.3).max(120.0) } else { ui.available_height() };
+        let mut pick = None;
+        egui::ScrollArea::vertical().id_salt("sys").max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+            if list.is_empty() {
+                ui.weak("No preset matches.");
+            }
+            for (name, t, temp) in &list {
+                let label = format!("{t:<8} {name}   {temp} °C");
+                if crate::ui_util::gated(ui, &[(no_brand, "Enter the brand first.")], egui::Button::new(label).frame(false)).clicked() {
+                    pick = Some(name.to_string());
+                }
+            }
+        });
+        if let Some(parent) = pick {
+            let r = new_filament::from_system(store, &self.m_vendor, &parent);
+            self.set_draft(r);
+        }
+    }
+
     fn manual_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
         ui.label("For brands SpoolmanDB doesn't have. Starts from the slicer's own preset for the material; you fill in the rest.");
         let mut start = false;
         ui.horizontal(|ui| {
             ui.label("Brand");
-            ui.add(egui::TextEdit::singleline(&mut self.m_vendor).hint_text("e.g. Copymaster3D").desired_width(180.0));
+            ui.add(egui::TextEdit::singleline(&mut self.m_vendor).hint_text("brand on the spool").desired_width(180.0));
             ui.label("Material");
             egui::ComboBox::from_id_salt("material").selected_text(&self.m_material).show_ui(ui, |ui| {
                 for m in new_filament::materials(store, printer) {

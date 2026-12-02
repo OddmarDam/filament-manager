@@ -99,6 +99,20 @@ pub fn from_spoolman(store: &CpStore, db: &[Filament], f: &Filament, printer: &s
 pub fn manual(store: &CpStore, vendor: &str, material: &str, printer: &str) -> Result<Draft> {
     let parent = pick_parent(store, material, printer)
         .ok_or_else(|| anyhow!("{} has no {material} preset for {printer} to build on", store.slicer.name()))?;
+    based_on(store, vendor, material, parent)
+}
+
+/// A new preset built on one chosen system preset (its material, temperatures and, until you
+/// calibrate, its flow and pressure advance).
+pub fn from_system(store: &CpStore, vendor: &str, parent: &str) -> Result<Draft> {
+    let p = store.system.get(parent).ok_or_else(|| anyhow!("no system preset \"{parent}\""))?;
+    let material = first_str(store.resolve(p).get("filament_type")).unwrap_or_else(|| "PLA".into());
+    let mut d = based_on(store, vendor, &material, p)?;
+    d.notes = format!("Based on {parent}");
+    Ok(d)
+}
+
+fn based_on(store: &CpStore, vendor: &str, material: &str, parent: &Preset) -> Result<Draft> {
     let eff = store.resolve(parent);
     let nozzle = num(&eff, "nozzle_temperature").unwrap_or(210.0);
     Ok(Draft {
@@ -512,10 +526,13 @@ pub fn delete(store: &CpStore, name: &str) -> Result<PathBuf> {
 pub fn set_values(store: &CpStore, name: &str, values: &[(&str, &str)]) -> Result<PathBuf> {
     let path = user_file(store, name)?;
     let bdir = crate::backup::copy_files(&[path.clone(), path.with_extension("info")], "preset-edit")?;
+    // Keep each setting's own shape: most are one-element lists, a few are plain strings
+    // ("filament_shrink": "100%").
+    let eff = store.find(name).map(|p| store.resolve(p)).unwrap_or_default();
     let mut j: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
     let o = j.as_object_mut().ok_or_else(|| anyhow!("preset is not a JSON object"))?;
     for (k, v) in values {
-        o.insert(k.to_string(), json!([v]));
+        o.insert(k.to_string(), reshape(&json!([v]), eff.get(*k)));
     }
     std::fs::write(&path, serde_json::to_string_pretty(&j)?)?;
     mark_for_upload(&path)?;

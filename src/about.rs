@@ -6,17 +6,25 @@ use std::path::PathBuf;
 
 const REPO_URL: &str = "https://github.com/OddmarDam/filament-manager";
 
-/// Where the app keeps its settings (config) and its backups, spools and calibrations (data).
+/// Where the app keeps its settings (config), backups (data) and spools and calibrations (data, or
+/// the shared folder).
 fn folders() -> Vec<(&'static str, PathBuf)> {
     let Some(d) = directories::ProjectDirs::from("", "", "filament-manager") else { return vec![] };
-    vec![
-        ("Settings and printer key", d.config_dir().to_path_buf()),
-        ("Backups, spools and calibrations", d.data_dir().to_path_buf()),
-    ]
+    match crate::shared::folder() {
+        Some(f) => vec![
+            ("Settings and printer key", d.config_dir().to_path_buf()),
+            ("Backups", d.data_dir().to_path_buf()),
+            ("Spools and calibrations (shared)", f),
+        ],
+        None => vec![
+            ("Settings and printer key", d.config_dir().to_path_buf()),
+            ("Backups, spools and calibrations", d.data_dir().to_path_buf()),
+        ],
+    }
 }
 
 /// Opens a folder in the file manager.
-fn open_folder(path: &std::path::Path) {
+pub fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(windows)]
     let cmd = "explorer";
@@ -90,6 +98,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, update: Option<&str>) -> bool 
         }
         ui.add_space(4.0);
         ui.weak("Slicer presets stay in the slicer's own folders; the app backs them up before changing them.");
+        ui.weak("To share spools and calibrations between computers, see Settings.");
     });
     check
 }

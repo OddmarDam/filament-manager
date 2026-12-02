@@ -174,6 +174,12 @@ impl Bundle {
             // Enum vectors use a u32 count.
             let n = r.u32()?;
             Value::Array((0..n).map(|_| self.enum_value(r).map(Value::String)).collect::<Result<_>>()?)
+        } else if t == 0x9 {
+            // A single enum is stored the same way, with a count of 1 (machine and process
+            // presets have these; filament presets don't).
+            let n = r.u32()?;
+            let vals = (0..n).map(|_| self.enum_value(r)).collect::<Result<Vec<_>>>()?;
+            Value::String(vals.into_iter().next().unwrap_or_default())
         } else if t & 0x4000 != 0 {
             let n = r.count(100_000)?;
             Value::Array((0..n).map(|_| self.value(r, t).map(Value::String)).collect::<Result<_>>()?)
@@ -419,5 +425,22 @@ mod tests {
         assert_eq!(crate::cp_store::first_str(eff.get("filament_type")).as_deref(), Some("PLA"));
         assert!(store.system_for_printer("Creality K2 Pro 0.4 nozzle").count() > 20);
         assert!(store.machines.iter().any(|m| m == "Creality K2 Pro 0.4 nozzle"));
+    }
+}
+
+#[cfg(test)]
+mod decode_check {
+    /// Every preset in the installed Creality bundle decodes. `cargo test decode_all -- --ignored`
+    #[test]
+    #[ignore]
+    fn decode_all() {
+        let root = super::find_root().unwrap();
+        let b = super::Bundle::read(&root.join("system/Creality.opc")).unwrap();
+        for kind in ["machine", "process", "filament"] {
+            let paths = b.paths(kind);
+            let bad: Vec<_> = paths.iter().filter_map(|(n, at)| b.record(n, *at).err().map(|e| format!("{n}: {e}"))).collect();
+            println!("{kind}: {} ok, {} bad {:?}", paths.len() - bad.len(), bad.len(), bad.iter().take(3).collect::<Vec<_>>());
+            assert!(bad.is_empty());
+        }
     }
 }

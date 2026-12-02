@@ -56,10 +56,16 @@ pub struct Slot {
     pub max_temp: f64,
     pub percent: i64,
     pub loaded: bool,
+    /// The external spool holder, not a CFS slot.
+    #[serde(default)]
+    pub external: bool,
 }
 
 impl Slot {
     pub fn label(&self) -> String {
+        if self.external {
+            return "Ext".into();
+        }
         format!("{}{}", self.box_id, (b'A' + self.slot as u8) as char)
     }
 }
@@ -68,6 +74,10 @@ impl Slot {
 pub struct PrinterSnapshot {
     pub materials: Vec<PrinterMaterial>,
     pub slots: Vec<Slot>,
+    /// The external spool holder, when the printer reports one with a filament set.
+    pub external: Option<Slot>,
+    /// Whether the printer reports a CFS at all (None: no reply).
+    pub cfs_connected: Option<bool>,
     pub humidity: Option<f64>,
     pub auto_refill: Option<bool>,
     /// Klipper `print_stats.state` via Moonraker: standby, printing, paused, complete, error, cancelled.
@@ -248,22 +258,44 @@ pub fn parse_boxes(info: &Value) -> (Vec<Slot>, Option<f64>) {
             humidity = b.get("humidity").and_then(Value::as_f64);
         }
         for m in b.get("materials").and_then(Value::as_array).into_iter().flatten() {
-            slots.push(Slot {
-                box_id,
-                slot: m.get("id").and_then(Value::as_i64).unwrap_or(0),
-                name: s(m, "name"),
-                vendor: s(m, "vendor"),
-                material_type: s(m, "type"),
-                rfid: s(m, "rfid"),
-                color: normalize_color(&s(m, "color")),
-                min_temp: f(m, "minTemp"),
-                max_temp: f(m, "maxTemp"),
-                percent: m.get("percent").and_then(Value::as_i64).unwrap_or(0),
-                loaded: m.get("state").and_then(Value::as_i64) == Some(1),
-            });
+            slots.push(slot_from(box_id, m, false));
         }
     }
     (slots, humidity)
+}
+
+fn slot_from(box_id: i64, m: &Value, external: bool) -> Slot {
+    Slot {
+        box_id,
+        slot: m.get("id").and_then(Value::as_i64).unwrap_or(0),
+        name: s(m, "name"),
+        vendor: s(m, "vendor"),
+        material_type: s(m, "type"),
+        rfid: s(m, "rfid"),
+        color: normalize_color(&s(m, "color")),
+        min_temp: f(m, "minTemp"),
+        max_temp: f(m, "maxTemp"),
+        percent: m.get("percent").and_then(Value::as_i64).unwrap_or(0),
+        loaded: m.get("state").and_then(Value::as_i64) == Some(1),
+        external,
+    }
+}
+
+/// The external spool holder (box type 1) when a filament is set on it. Its `state` is 1 even
+/// when nothing is set, so a name is what counts.
+pub fn parse_external(info: &Value) -> Option<Slot> {
+    let boxes = info.pointer("/boxsInfo/materialBoxs")?.as_array()?;
+    let b = boxes.iter().find(|b| b.get("type").and_then(Value::as_i64) == Some(1))?;
+    let m = b.get("materials")?.as_array()?.first()?;
+    let slot = slot_from(b.get("id").and_then(Value::as_i64).unwrap_or(0), m, true);
+    (!slot.name.is_empty()).then_some(slot)
+}
+
+/// Whether the reply lists a CFS (box type 0). Unplugged, only the spool holder is listed.
+pub fn cfs_connected(info: &Value) -> bool {
+    info.pointer("/boxsInfo/materialBoxs")
+        .and_then(Value::as_array)
+        .is_some_and(|b| b.iter().any(|b| b.get("type").and_then(Value::as_i64) == Some(0)))
 }
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -306,11 +338,14 @@ fn request(ws: &mut Ws, gets: &[(&str, &str)], timeout: Duration) -> Result<Vec<
 pub fn fetch(host: &str) -> Result<PrinterSnapshot> {
     if crate::sim::dir().is_some() {
         let db = crate::sim::read_json("material_database.json")?;
-        let (slots, humidity) = parse_boxes(&crate::sim::read_json("boxsInfo.json")?);
+        let info = crate::sim::read_json("boxsInfo.json")?;
+        let (slots, humidity) = parse_boxes(&info);
         let st = print_status(host)?;
         return Ok(PrinterSnapshot {
             materials: parse_materials(&json!({"retMaterials": db.pointer("/result/list").cloned().unwrap_or(json!([]))})),
             slots,
+            external: parse_external(&info),
+            cfs_connected: Some(cfs_connected(&info)),
             humidity,
             auto_refill: Some(true),
             print_state: Some(st.state.clone()),
@@ -328,7 +363,11 @@ pub fn fetch(host: &str) -> Result<PrinterSnapshot> {
     for (k, v) in got {
         match k.as_str() {
             "retMaterials" => snap.materials = parse_materials(&v),
-            "boxsInfo" => (snap.slots, snap.humidity) = parse_boxes(&v),
+            "boxsInfo" => {
+                (snap.slots, snap.humidity) = parse_boxes(&v);
+                snap.external = parse_external(&v);
+                snap.cfs_connected = Some(cfs_connected(&v));
+            }
             "boxConfig" => snap.auto_refill = v.pointer("/boxConfig/autoRefill").and_then(Value::as_i64).map(|x| x == 1),
             _ => {}
         }
@@ -544,6 +583,25 @@ mod tests {
         assert_eq!(slots[2].color, "#000000");
         assert!(!slots[3].loaded);
         assert_eq!(hum, Some(31.0));
+        // CFS connected, nothing set on the spool holder.
+        assert!(cfs_connected(&load("boxsInfo.json")));
+        assert!(parse_external(&load("boxsInfo.json")).is_none());
+    }
+
+    /// The K2's reply with the CFS unplugged, printing from the spool holder (2026-12-02).
+    #[test]
+    fn spool_holder_without_cfs() {
+        let info = json!({"boxsInfo": {"same_material": [], "materialBoxs": [{"id": 0, "state": 1, "type": 1, "materials": [
+            {"id": 0, "vendor": "CopyMaster3D", "type": "PETG-CF", "color": "#0000000", "name": "CopyMaster3D PETG-CF",
+             "minTemp": 240, "maxTemp": 260, "selected": 1, "pressure": 0.04, "percent": 100, "editStatus": 1, "rfid": "95003", "state": 1}]}],
+            "colorMatch": [{"id": "T1A", "boxId": 1, "materialId": 0}], "enable": 0}});
+        assert!(!cfs_connected(&info));
+        assert!(parse_boxes(&info).0.is_empty());
+        let ext = parse_external(&info).unwrap();
+        assert_eq!(ext.label(), "Ext");
+        assert_eq!(ext.name, "CopyMaster3D PETG-CF");
+        assert_eq!(ext.color, "#000000");
+        assert_eq!(crate::ui_extra::slot_location(&ext), "Spool holder");
     }
 }
 
