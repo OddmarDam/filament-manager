@@ -29,6 +29,9 @@ pub struct Settings {
     /// Dropbox, ...). Empty = the app's own data folder.
     #[serde(default)]
     pub data_folder: String,
+    /// Don't show the note that Creality Print's "Sync user presets" is off.
+    #[serde(default)]
+    pub hide_sync_off_note: bool,
 }
 
 fn path() -> Option<std::path::PathBuf> {

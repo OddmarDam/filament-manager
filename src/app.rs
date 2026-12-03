@@ -1,5 +1,5 @@
 use crate::cloud::{self, CloudItem};
-use crate::cp_store::{self, CpStore, Origin};
+use crate::cp_store::{self, CpStore, Origin, Slicer};
 use crate::model::{self, Inputs, Row, Severity};
 use crate::printer::{self, PrinterSnapshot, Slot, SlotWrite};
 use crate::slot_edit::{self, Binding};
@@ -1429,6 +1429,25 @@ impl App {
     /// Under the top bar: the slicer is open, and/or it changed presets since the last load.
     fn slicer_bar(&mut self, ui: &mut egui::Ui) {
         let name = self.settings.slicer.name();
+        let sync_off = self.settings.slicer == Slicer::CrealityPrint
+            && self.data.as_ref().is_some_and(|d| d.store.sync_user_presets == Some(false));
+        if sync_off && !self.settings.hide_sync_off_note {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    sev_color(Severity::Warn),
+                    "\"Sync user presets\" is off in Creality Print: filaments made on other computers don't show up here, and the ones made here stay on this computer.",
+                )
+                .on_hover_text(
+                    "Creality Print moves presets between computers through the Creality cloud only when \"Sync user presets\" is on \
+                     (Creality Print → Preferences). Turn it on there and restart Creality Print to get them. \
+                     If you don't use the cloud, hide this note.",
+                );
+                if ui.small_button("Hide").on_hover_text("Don't show this again on this computer (Settings can show it again)").clicked() {
+                    self.settings.hide_sync_off_note = true;
+                    self.settings.save();
+                }
+            });
+        }
         if self.slicer_open && self.restart_needed {
             ui.colored_label(
                 sev_color(Severity::Warn),
@@ -1651,8 +1670,9 @@ impl App {
             let loading = self.rx.is_some();
             let machine = self.machine();
             let machines = self.data.as_ref().map(|d| d.store.machines.clone()).unwrap_or_default();
+            let cloud_sync = self.data.as_ref().and_then(|d| d.store.sync_user_presets);
             let win = self.settings_win.as_mut().unwrap();
-            let out = win.show(ctx, &mut open, &mut self.settings, crate::settings_ui::Ctx { host: &mut self.host, machines: &machines, machine, loading });
+            let out = win.show(ctx, &mut open, &mut self.settings, crate::settings_ui::Ctx { host: &mut self.host, machines: &machines, machine, loading, cloud_sync });
             if !open {
                 self.settings_win = None;
             }

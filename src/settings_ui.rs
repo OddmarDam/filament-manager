@@ -37,6 +37,8 @@ pub struct Ctx<'a> {
     /// The printer model in use (the saved one, or the slicer's selected one).
     pub machine: String,
     pub loading: bool,
+    /// Creality Print's "Sync user presets" switch, if it was found.
+    pub cloud_sync: Option<bool>,
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -133,6 +135,25 @@ impl SettingsWin {
                     }
                 });
                 ui.end_row();
+
+                if s.slicer == Slicer::CrealityPrint {
+                    if let Some(on) = c.cloud_sync {
+                        ui.label("Cloud sync");
+                        ui.vertical(|ui| {
+                            if on {
+                                ui.label("\"Sync user presets\" is on in Creality Print: presets go between computers through the Creality cloud.");
+                            } else {
+                                ui.colored_label(ORANGE, "\"Sync user presets\" is off in Creality Print: presets stay on this computer.");
+                                let mut show = !s.hide_sync_off_note;
+                                if ui.checkbox(&mut show, "Say so in the main window").changed() {
+                                    s.hide_sync_off_note = !show;
+                                    s.save();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                }
             });
 
             ui.separator();

@@ -110,6 +110,8 @@ pub struct CpStore {
     pub login: Option<CloudLogin>,
     /// Printer preset selected in Creality Print (`presets.machine`).
     pub selected_machine: Option<String>,
+    /// Creality Print's "Sync user presets" switch (`app.sync_user_preset`); None if not found.
+    pub sync_user_presets: Option<bool>,
     /// Creality printer presets that can be chosen (system/Creality/machine).
     pub machines: Vec<String>,
     pub system: BTreeMap<String, Preset>,
@@ -202,6 +204,16 @@ pub(crate) fn load_dir(dir: &Path, origin: Origin, out: &mut Vec<Preset>) {
     }
 }
 
+/// Creality Print writes its switches as booleans; accept "true"/"1" strings too.
+fn sync_flag(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => Some(matches!(s.as_str(), "true" | "1")),
+        Value::Number(n) => n.as_i64().map(|n| n != 0),
+        _ => None,
+    }
+}
+
 impl CpStore {
     /// Load the presets of `slicer` from its config folder `root`.
     pub fn open(slicer: Slicer, root: &Path) -> Result<Self> {
@@ -217,6 +229,7 @@ impl CpStore {
 
         if let Ok(conf) = read_json(&root.join("Creality.conf")) {
             store.selected_machine = conf.get("presets").and_then(|p| p.get("machine")).and_then(Value::as_str).map(String::from);
+            store.sync_user_presets = conf.get("app").and_then(|a| a.get("sync_user_preset")).and_then(sync_flag);
             if let Some(Value::Object(c)) = conf.get("cloud") {
                 let uid = c.get("user_id").and_then(Value::as_str).unwrap_or("").to_string();
                 let token = c.get("token").and_then(Value::as_str).unwrap_or("").to_string();
