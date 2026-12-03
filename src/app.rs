@@ -78,6 +78,9 @@ pub struct App {
     presets_seen: Option<crate::shared::PresetsStamp>,
     show_conflicts: bool,
     conflict_sel: usize,
+    /// The slicer saved filaments: send them to the shared folder once its folder is quiet.
+    send_pending: bool,
+    send_rx: Option<Receiver<anyhow::Result<Option<crate::preset_sync::Report>>>>,
 }
 
 /// Background work started from the detail panel.
@@ -186,6 +189,8 @@ impl App {
             presets_seen: None,
             show_conflicts: false,
             conflict_sel: 0,
+            send_pending: false,
+            send_rx: None,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -1578,12 +1583,47 @@ impl App {
         if self.rx.is_some() || self.job_rx.is_some() || self.wizard_rx.is_some() {
             return;
         }
+        self.receive_send();
         let Some(d) = self.data.as_mut() else { return };
         let snap = crate::watch::snapshot(&d.watch_dirs);
+        let shared = crate::shared::folder().is_some();
         if snap != d.seen {
             self.ext = crate::watch::changes(&d.store, &d.watch_dirs);
             d.seen = snap;
+            // Any change, even one that undoes an earlier one (a filament added and deleted again
+            // since the list was loaded): the shared folder may have the earlier state.
+            self.send_pending |= shared;
+        } else if self.send_pending && self.send_rx.is_none() && shared {
+            // The folder stayed the same for one check: the slicer has finished saving. Send only;
+            // nothing is written into the slicer's folder (changes from elsewhere wait as when it's open).
+            self.send_pending = false;
+            let store = CpStore { slicer: d.store.slicer, root: d.store.root.clone(), user_id: d.store.user_id.clone(), ..Default::default() };
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::preset_sync::sync(&store, true));
+            });
+            self.send_rx = Some(rx);
         }
+    }
+
+    /// What sending the slicer's own changes to the shared folder did.
+    fn receive_send(&mut self) {
+        let Some(rx) = &self.send_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.send_rx = None;
+        match res {
+            Err(e) => self.errors.push(format!("Sharing filaments: {e:#}")),
+            Ok(None) => {}
+            Ok(Some(r)) => {
+                self.errors.extend(r.problems.iter().map(|p| format!("Sharing filaments: {p}")));
+                // Only what was sent: what waits and what conflicts comes with the next full sync.
+                if let Some(m) = r.summary(self.settings.slicer) {
+                    self.sync_msg = Some(m);
+                }
+            }
+        }
+        // Our own files in the shared folder are not another computer's change.
+        self.presets_seen = crate::shared::presets_stamp();
     }
 
     /// Under the top bar: the slicer is open, and/or it changed presets since the last load.
@@ -1769,7 +1809,7 @@ impl App {
             }
             // Another computer saved filaments there (or the folder is back): sync them.
             let stamp = crate::shared::presets_stamp();
-            let idle = self.rx.is_none() && self.job_rx.is_none() && self.wizard_rx.is_none() && self.data.is_some();
+            let idle = self.rx.is_none() && self.job_rx.is_none() && self.wizard_rx.is_none() && self.send_rx.is_none() && self.data.is_some();
             if stamp.is_some() && stamp != self.presets_seen && idle {
                 self.presets_seen = stamp;
                 self.refresh();

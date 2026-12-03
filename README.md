@@ -50,7 +50,7 @@ all fits together.
   filaments (the slicer's user presets, for Creality Print and OrcaSlicer), so no Creality cloud is
   needed. A save never overwrites a change made on another computer meanwhile; while the folder
   can't be reached, the app shows the last copy and doesn't save. Filaments sync at startup, on
-  Refresh and when another computer changes them: a filament changed on one computer is copied to
+  Refresh, when the slicer saves one and when another computer changes them: a filament changed on one computer is copied to
   the others, one changed on two computers is kept as it is on both until you choose which version
   to keep, and one deleted on one computer is deleted on the others (backups first, always). The
   app doesn't write into the slicer's folder while the slicer is open; those changes wait until it

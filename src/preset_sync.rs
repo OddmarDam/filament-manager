@@ -119,6 +119,10 @@ struct State {
     local: PathBuf,
     /// Settings hash of each preset as last synced.
     files: BTreeMap<String, String>,
+    /// Deletions (`deleted.json` id) this computer made or carried out already. A preset made
+    /// again later with the same settings is new, not a leftover of that deletion.
+    #[serde(default)]
+    deletions_done: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -127,6 +131,9 @@ struct Deleted {
     hash: String,
     /// When (Unix time).
     when: i64,
+    /// Tells this deletion from an earlier or later one of a preset with the same name.
+    #[serde(default)]
+    id: String,
 }
 
 /// A preset file as read.
@@ -249,7 +256,7 @@ impl Sync {
             .ok()
             .and_then(|t| serde_json::from_str::<State>(&t).ok())
             .filter(|s| s.shared == shared && s.local == local)
-            .unwrap_or_else(|| State { shared: shared.to_path_buf(), local: local.to_path_buf(), files: BTreeMap::new() });
+            .unwrap_or_else(|| State { shared: shared.to_path_buf(), local: local.to_path_buf(), ..Default::default() });
         let deleted = match std::fs::read_to_string(shared.join(DELETED)) {
             Ok(t) => serde_json::from_str(&t).with_context(|| format!("reading {}", shared.join(DELETED).display()))?,
             Err(_) => BTreeMap::new(),
@@ -322,6 +329,9 @@ impl Sync {
         std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
         let _ = std::fs::remove_file(&info);
         self.state.files.remove(rel);
+        if let Some(d) = self.deleted.get(rel) {
+            self.state.deletions_done.insert(rel.to_string(), d.id.clone());
+        }
         Ok(())
     }
 
@@ -329,7 +339,9 @@ impl Sync {
         let path = self.shared.join(rel);
         self.back_up(&path, "shared", rel)?;
         std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
-        self.deleted.insert(rel.to_string(), Deleted { hash: hash.to_string(), when: chrono::Utc::now().timestamp() });
+        let id = uuid::Uuid::new_v4().to_string();
+        self.deleted.insert(rel.to_string(), Deleted { hash: hash.to_string(), when: chrono::Utc::now().timestamp(), id: id.clone() });
+        self.state.deletions_done.insert(rel.to_string(), id);
         self.deleted_changed = true;
         self.state.files.remove(rel);
         Ok(())
@@ -387,7 +399,8 @@ impl Sync {
                 rel.trim_start_matches("base/").trim_end_matches(".json").to_string()
             });
             let base = self.state.files.get(&rel).cloned();
-            let gone = self.deleted.get(&rel).map(|d| d.hash.clone());
+            // Only a deletion this computer hasn't carried out yet can delete the preset here.
+            let gone = self.deleted.get(&rel).filter(|d| self.state.deletions_done.get(&rel) != Some(&d.id)).map(|d| d.hash.clone());
             let action = decide(l.as_ref().map(|f| f.hash.as_str()), s.as_ref().map(|f| f.hash.as_str()), base.as_deref(), gone.as_deref());
             let done = match action {
                 Action::Same => {
@@ -444,6 +457,7 @@ fn open(store: &CpStore, shared: &Path) -> Result<Sync> {
 
 /// Sync `store`'s user filament presets with the shared folder. None when no shared folder is set
 /// or it can't be reached (the top bar says so). Runs off the UI thread: it touches the network.
+/// With `slicer_open`, only this computer's changes go out; nothing is written into its folder.
 pub fn sync(store: &CpStore, slicer_open: bool) -> Result<Option<Report>> {
     let Some(shared) = shared_for(store) else { return Ok(None) };
     let r = open(store, &shared)?.run(slicer_open);
@@ -602,6 +616,15 @@ mod tests {
         assert_eq!(run(&root, &b, false).deleted_here, vec!["PETG".to_string()]);
         assert!(!b.local.join("PETG.json").exists());
         assert!(!b.local.join("PETG.info").exists());
+
+        // Made again on A with the very same settings: new, not a leftover of that deletion.
+        put(&a.local, "PETG.json", "240");
+        assert_eq!(run(&root, &a, true).sent, vec!["PETG".to_string()], "sent even while the slicer is open");
+        assert_eq!(run(&root, &b, false).received, vec!["PETG".to_string()]);
+        std::fs::remove_file(a.local.join("PETG.json")).unwrap();
+        run(&root, &a, false);
+        run(&root, &b, false);
+        assert!(!b.local.join("PETG.json").exists());
 
         // Removed from the shared folder by hand (no record): put back, not deleted.
         std::fs::remove_file(shared.join("PLA.json")).unwrap();
