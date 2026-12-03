@@ -46,9 +46,15 @@ all fits together.
   temperatures.
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.
 - **Several computers**: in **Settings**, choose a shared folder (a NAS share, Dropbox, OneDrive, Google
-  Drive) for the spool inventory and calibration log, and point every computer at it. A save never
-  overwrites a change made on another computer meanwhile; while the folder can't be reached, the
-  app shows the last copy and doesn't save. Presets travel through the Creality cloud as before.
+  Drive) and point every computer at it. It holds the spool inventory, the calibration log and your
+  filaments (the slicer's user presets, for Creality Print and OrcaSlicer), so no Creality cloud is
+  needed. A save never overwrites a change made on another computer meanwhile; while the folder
+  can't be reached, the app shows the last copy and doesn't save. Filaments sync at startup, on
+  Refresh and when another computer changes them: a filament changed on one computer is copied to
+  the others, one changed on two computers is kept as it is on both until you choose which version
+  to keep, and one deleted on one computer is deleted on the others (backups first, always). The
+  app doesn't write into the slicer's folder while the slicer is open; those changes wait until it
+  closes. If Creality Print's "Sync user presets" is on too, turn it off so the two don't fight.
 - **Tidy printer**: delete old print files and logs (shows what it will delete first).
 - **Updates**: at startup the app asks GitHub whether a newer release is out (turn it off in the
   Updates window, under the version number in the top bar). "Install and restart" downloads the new
@@ -247,7 +253,8 @@ filament-manager set    "<preset>" key=value…  # set values in a user preset
 ```
 
 Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/share/filament-manager/spools.json`
-(or to the shared folder chosen in Settings, together with the calibration log).
+(or to the shared folder chosen in Settings, together with the calibration log and a copy of the user
+filament presets in `presets/creality-print/` and `presets/orcaslicer/`).
 
 ## Cloud
 

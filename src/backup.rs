@@ -3,9 +3,14 @@
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 
-pub fn new_dir(label: &str) -> Result<PathBuf> {
+/// The folder the backups go in.
+pub fn root() -> Result<PathBuf> {
     let d = directories::ProjectDirs::from("", "", "filament-manager").ok_or_else(|| anyhow!("no data dir"))?;
-    let dir = d.data_dir().join("backups").join(format!("{}-{label}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    Ok(d.data_dir().join("backups"))
+}
+
+pub fn new_dir(label: &str) -> Result<PathBuf> {
+    let dir = root()?.join(format!("{}-{label}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

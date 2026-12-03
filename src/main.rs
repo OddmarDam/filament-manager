@@ -16,6 +16,7 @@ mod ui_extra;
 mod settings;
 mod settings_ui;
 mod shared;
+mod preset_sync;
 mod calibration;
 mod compare;
 mod cal_ui;

@@ -32,6 +32,10 @@ pub struct Settings {
     /// Don't show the note that Creality Print's "Sync user presets" is off.
     #[serde(default)]
     pub hide_sync_off_note: bool,
+    /// Don't show the note that both the shared folder and Creality Print's cloud sync move
+    /// filaments between computers.
+    #[serde(default)]
+    pub hide_both_sync_note: bool,
 }
 
 fn path() -> Option<std::path::PathBuf> {

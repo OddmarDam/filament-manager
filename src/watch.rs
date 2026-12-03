@@ -81,7 +81,7 @@ fn show(v: Option<&Value>) -> String {
     }
 }
 
-fn diff(old: &Map<String, Value>, new: &Map<String, Value>) -> Vec<(String, String, String)> {
+pub fn diff(old: &Map<String, Value>, new: &Map<String, Value>) -> Vec<(String, String, String)> {
     let mut keys: Vec<&String> = old.keys().chain(new.keys()).collect();
     keys.sort();
     keys.dedup();

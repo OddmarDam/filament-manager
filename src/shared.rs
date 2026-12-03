@@ -28,7 +28,11 @@ struct Seen {
     /// None until the first look.
     reachable: Option<bool>,
     modified: HashMap<String, SystemTime>,
+    /// Newest change time, number and total size of the shared preset files (`presets/`).
+    presets: Option<PresetsStamp>,
 }
+
+pub type PresetsStamp = (Option<SystemTime>, usize, u64);
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 static WATCH: Once = Once::new();
@@ -73,21 +77,51 @@ pub fn set_folder(path: &str) {
     }
 }
 
-/// One look at the shared folder (off the UI thread).
-fn look() {
+/// One look at the shared folder (off the UI thread; also right after a preset sync, so the app
+/// doesn't take its own changes for another computer's).
+pub fn look() {
     let Some(dir) = folder() else { return };
     let reachable = dir.is_dir();
     let mut modified = HashMap::new();
+    let mut presets = None;
     if reachable {
         for f in FILES {
             if let Ok(t) = std::fs::metadata(dir.join(f)).and_then(|m| m.modified()) {
                 modified.insert(f.to_string(), t);
             }
         }
+        presets = Some(presets_stamp_of(&dir.join("presets")));
     }
     if let Ok(mut s) = SEEN.lock() {
-        *s = Some(Seen { folder: Some(dir), reachable: Some(reachable), modified });
+        *s = Some(Seen { folder: Some(dir), reachable: Some(reachable), modified, presets });
     }
+}
+
+/// Every `.json` file in `presets/<slicer>/` and `presets/<slicer>/base/`.
+fn presets_stamp_of(dir: &Path) -> PresetsStamp {
+    let (mut newest, mut n, mut size) = (None, 0, 0);
+    let slicers = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_else(|_| vec![]);
+    for d in slicers.iter().flat_map(|d| [d.clone(), d.join("base")]) {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(m) = e.metadata() {
+                n += 1;
+                size += m.len();
+                newest = newest.max(m.modified().ok());
+            }
+        }
+    }
+    (newest, n, size)
+}
+
+/// The shared preset files as last seen (None: no shared folder, can't be reached, or not seen
+/// yet). The app syncs presets again when this changes.
+pub fn presets_stamp() -> Option<PresetsStamp> {
+    seen(|s| s.presets).flatten()
 }
 
 /// What the background look last saw for the current folder.

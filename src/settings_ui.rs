@@ -140,13 +140,36 @@ impl SettingsWin {
                     if let Some(on) = c.cloud_sync {
                         ui.label("Cloud sync");
                         ui.vertical(|ui| {
-                            if on {
-                                ui.label("\"Sync user presets\" is on in Creality Print: presets go between computers through the Creality cloud.");
-                            } else {
-                                ui.colored_label(ORANGE, "\"Sync user presets\" is off in Creality Print: presets stay on this computer.");
-                                let mut show = !s.hide_sync_off_note;
+                            let shared = crate::shared::folder().is_some();
+                            let hide = match (on, shared) {
+                                (true, false) => {
+                                    ui.label("\"Sync user presets\" is on in Creality Print: filaments go between computers through the Creality cloud.");
+                                    None
+                                }
+                                (true, true) => {
+                                    ui.colored_label(
+                                        ORANGE,
+                                        "\"Sync user presets\" is on in Creality Print, so filaments go through the Creality cloud as well as the shared \
+                                         folder. Turn it off in Creality Print → Preferences so the two don't undo each other's changes.",
+                                    );
+                                    Some(&mut s.hide_both_sync_note)
+                                }
+                                (false, true) => {
+                                    ui.label("\"Sync user presets\" is off in Creality Print: filaments go between computers through the shared folder.");
+                                    None
+                                }
+                                (false, false) => {
+                                    ui.colored_label(
+                                        ORANGE,
+                                        "\"Sync user presets\" is off in Creality Print and no shared folder is set: filaments stay on this computer.",
+                                    );
+                                    Some(&mut s.hide_sync_off_note)
+                                }
+                            };
+                            if let Some(hide) = hide {
+                                let mut show = !*hide;
                                 if ui.checkbox(&mut show, "Say so in the main window").changed() {
-                                    s.hide_sync_off_note = !show;
+                                    *hide = !show;
                                     s.save();
                                 }
                             }
@@ -180,7 +203,8 @@ impl SettingsWin {
     fn share_ui(&mut self, ui: &mut egui::Ui, s: &mut Settings, out: &mut Outcome) {
         ui.weak(
             "Point several computers at the same folder (a NAS share, Dropbox, OneDrive, Google Drive) and they \
-             share the spool list and the calibration log. Settings, printer key and backups stay on each computer.",
+             share the spool list, the calibration log and your filaments (the slicer's user presets, no cloud needed). \
+             Settings, printer key and backups stay on each computer.",
         );
         match crate::shared::folder() {
             Some(f) => {

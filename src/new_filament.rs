@@ -267,17 +267,20 @@ fn write_file(store: &CpStore, name: &str, j: Json, base_id: &str, overwrite: bo
         }
     }
     std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(j))?)?;
-    let logged_in = uid != "default";
-    let info = format!(
-        "sync_info = {}\nuser_id = {}\nsetting_id = {}\nbase_id = {}\nupdated_time = {}\n",
-        if logged_in { "update" } else { "" },
-        if logged_in { uid.as_str() } else { "" },
-        setting_id,
-        base_id,
-        chrono::Utc::now().timestamp()
-    );
-    std::fs::write(path.with_extension("info"), info)?;
+    let logged_in = (uid != "default").then_some(uid.as_str());
+    std::fs::write(path.with_extension("info"), info_text(logged_in, &setting_id, base_id))?;
     Ok(path)
+}
+
+/// A new preset's `.info`. Logged in (`uid`), it is flagged for upload, so Creality Print sends it
+/// to the cloud instead of replacing it with an older cloud copy.
+pub fn info_text(uid: Option<&str>, setting_id: &str, base_id: &str) -> String {
+    format!(
+        "sync_info = {}\nuser_id = {}\nsetting_id = {setting_id}\nbase_id = {base_id}\nupdated_time = {}\n",
+        if uid.is_some() { "update" } else { "" },
+        uid.unwrap_or(""),
+        chrono::Utc::now().timestamp()
+    )
 }
 
 /// Mark a changed preset for upload: Creality Print uploads a user preset at its next cloud sync

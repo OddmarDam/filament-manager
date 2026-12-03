@@ -25,6 +25,8 @@ struct LoadResult {
     store: anyhow::Result<CpStore>,
     cloud: Option<anyhow::Result<Vec<CloudItem>>>,
     printer: anyhow::Result<PrinterSnapshot>,
+    /// Filaments synced with the shared folder before loading (None: no shared folder).
+    sync: anyhow::Result<Option<crate::preset_sync::Report>>,
 }
 
 pub struct App {
@@ -68,6 +70,14 @@ pub struct App {
     /// The app changed this slicer's presets while it was open: it shows them after a restart.
     restart_needed: bool,
     running_rx: Option<Receiver<bool>>,
+    /// The last filament sync with the shared folder.
+    sync: Option<crate::preset_sync::Report>,
+    /// What it did, until dismissed.
+    sync_msg: Option<String>,
+    /// The shared preset files as of the last sync: a change means another computer saved some.
+    presets_seen: Option<crate::shared::PresetsStamp>,
+    show_conflicts: bool,
+    conflict_sel: usize,
 }
 
 /// Background work started from the detail panel.
@@ -89,6 +99,8 @@ pub enum Job {
     Copy(String),
     /// Clean the printer's filament list in one write: remove these filaments, keep one copy of those.
     CleanPrinter { remove: Vec<String>, dedupe: Vec<String> },
+    /// Settle a filament changed both here and on another computer.
+    Resolve { rel: String, keep_here: bool },
 }
 
 /// State of the slot editor window.
@@ -169,6 +181,11 @@ impl App {
             slicer_open: false,
             restart_needed: false,
             running_rx: None,
+            sync: None,
+            sync_msg: None,
+            presets_seen: None,
+            show_conflicts: false,
+            conflict_sel: 0,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -183,7 +200,15 @@ impl App {
         let slicer = self.settings.slicer;
         let use_cloud = self.settings.compare_cloud && slicer == cp_store::Slicer::CrealityPrint;
         std::thread::spawn(move || {
-            let store = slicer.load();
+            let mut store = slicer.load();
+            // Filaments from the shared folder first, so the list shows them.
+            let sync = match &store {
+                Ok(s) if crate::shared::folder().is_some() => crate::preset_sync::sync(s, crate::watch::slicer_running(slicer)),
+                _ => Ok(None),
+            };
+            if sync.as_ref().is_ok_and(|r| r.as_ref().is_some_and(|r| r.changed_here())) {
+                store = slicer.load();
+            }
             let login = store.as_ref().ok().and_then(|s| s.login.clone()).filter(|_| use_cloud);
             let cloud_h = login.map(|l| std::thread::spawn(move || cloud::list(&l)));
             let printer = if host.trim().is_empty() {
@@ -192,7 +217,7 @@ impl App {
                 printer::fetch(&host)
             };
             let cloud = cloud_h.map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("cloud thread panicked"))));
-            let _ = tx.send(LoadResult { store, cloud, printer });
+            let _ = tx.send(LoadResult { store, cloud, printer, sync });
         });
         self.rx = Some(rx);
     }
@@ -209,6 +234,22 @@ impl App {
                 return;
             }
         };
+        self.sync = None;
+        match res.sync {
+            Err(e) => self.errors.push(format!("Sharing filaments: {e:#}")),
+            Ok(None) => {}
+            Ok(Some(r)) => {
+                self.errors.extend(r.problems.iter().map(|p| format!("Sharing filaments: {p}")));
+                if let Some(m) = r.summary(self.settings.slicer) {
+                    self.sync_msg = Some(m);
+                }
+                if r.conflicts.is_empty() {
+                    self.show_conflicts = false;
+                }
+                self.sync = Some(r);
+            }
+        }
+        self.presets_seen = crate::shared::presets_stamp();
         let cloud = match res.cloud {
             Some(Ok(c)) => Some(c),
             Some(Err(e)) => {
@@ -1309,6 +1350,7 @@ impl App {
                         Ok(format!("Deleted cloud preset {id}."))
                     }
                     Job::CleanPrinter { remove, dedupe } => crate::printer_db::clean_list(&host, &remove, &dedupe),
+                    Job::Resolve { rel, keep_here } => crate::preset_sync::resolve(&store, &rel, keep_here),
                     Job::Copy(name) => {
                         let to = slicer.other().load()?;
                         let existed = to.user.iter().any(|p| p.name == name);
@@ -1389,17 +1431,135 @@ impl App {
 }
 
 impl App {
+    /// Under the top bar: what the last filament sync with the shared folder did, what waits, and
+    /// filaments changed on two computers.
+    fn sync_bar(&mut self, ui: &mut egui::Ui) {
+        let name = self.settings.slicer.name();
+        if let Some(m) = self.sync_msg.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(m);
+                if ui.small_button("OK").clicked() {
+                    self.sync_msg = None;
+                }
+            });
+        }
+        let Some(r) = &self.sync else { return };
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        if !r.waiting.is_empty() {
+            let n = r.waiting.len();
+            ui.colored_label(
+                sev_color(Severity::Warn),
+                format!("{n} filament{} from other computers will be copied here when {name} is closed (it writes its own copies back when it closes).", plural(n)),
+            )
+            .on_hover_text(r.waiting.join("\n"));
+        }
+        if !r.conflicts.is_empty() {
+            let n = r.conflicts.len();
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    sev_color(Severity::Warn),
+                    format!("⚠ {n} filament{} changed both here and on another computer. Nothing was overwritten.", plural(n)),
+                );
+                if ui.button("Choose…").on_hover_text("See both versions and keep one").clicked() {
+                    self.show_conflicts = true;
+                    self.conflict_sel = 0;
+                }
+            });
+            if self.show_conflicts {
+                self.conflicts_window(ui.ctx());
+            }
+        }
+    }
+
+    fn conflicts_window(&mut self, ctx: &egui::Context) {
+        let Some(r) = &self.sync else { return };
+        if r.conflicts.is_empty() {
+            return;
+        }
+        let busy = self.job_rx.is_some() || self.rx.is_some();
+        let close_first = format!("Close {} first: it would write its own copy back when it closes.", self.settings.slicer.name());
+        let slicer_open = self.slicer_open;
+        let mut open = true;
+        let mut job = None;
+        let sel = self.conflict_sel.min(r.conflicts.len() - 1);
+        egui::Window::new("Changed on two computers").open(&mut open).default_width(620.0).collapsible(false).show(ctx, |ui| {
+            ui.label("These filaments were changed here and on another computer since they were last shared. Keep one version; the other goes to a backup.");
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(200.0);
+                    egui::ScrollArea::vertical().id_salt("conflict-list").max_height(380.0).show(ui, |ui| {
+                        for (n, c) in r.conflicts.iter().enumerate() {
+                            let text = format!("{}\n   {} setting{}", c.name, c.diffs.len(), if c.diffs.len() == 1 { "" } else { "s" });
+                            if ui.selectable_label(n == sel, text).clicked() {
+                                self.conflict_sel = n;
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let c = &r.conflicts[sel];
+                    ui.strong(&c.name);
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().id_salt("conflict-detail").max_height(320.0).show(ui, |ui| {
+                        egui::Grid::new(("conflict", &c.rel)).striped(true).num_columns(3).show(ui, |ui| {
+                            ui.label(RichText::new("Setting").weak());
+                            ui.label(RichText::new("This computer").weak());
+                            ui.label(RichText::new("Shared folder").weak());
+                            ui.end_row();
+                            for (k, here, there) in &c.diffs {
+                                ui.monospace(k);
+                                ui.label(here);
+                                ui.label(there);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if gated(ui, &[(busy, BUSY)], egui::Button::new("Keep this computer's"))
+                            .on_hover_text("Copy this computer's version to the shared folder; the other computers get it next")
+                            .clicked()
+                        {
+                            job = Some(Job::Resolve { rel: c.rel.clone(), keep_here: true });
+                        }
+                        if gated(ui, &[(busy, BUSY), (slicer_open, &close_first)], egui::Button::new("Keep the shared folder's"))
+                            .on_hover_text("Copy the shared folder's version over this computer's")
+                            .clicked()
+                        {
+                            job = Some(Job::Resolve { rel: c.rel.clone(), keep_here: false });
+                        }
+                    });
+                });
+            });
+        });
+        if !open {
+            self.show_conflicts = false;
+        }
+        if let Some(j) = job {
+            self.run_job(j);
+        }
+    }
+}
+
+impl App {
     /// Every 2 s: is the slicer running, and has it changed preset files since the last load?
     fn poll_slicer_files(&mut self, ctx: &egui::Context) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
         ctx.request_repaint_after(EVERY);
         if let Some(rx) = &self.running_rx {
             if let Ok(b) = rx.try_recv() {
+                let closed = self.slicer_open && !b;
                 self.slicer_open = b;
                 if !b {
                     self.restart_needed = false;
                 }
                 self.running_rx = None;
+                // Filaments from other computers waited for the slicer to close: bring them in now.
+                if closed && self.rx.is_none() && self.sync.as_ref().is_some_and(|r| !r.waiting.is_empty()) {
+                    self.refresh();
+                }
             }
         }
         if self.watch_at.elapsed() < EVERY {
@@ -1429,18 +1589,19 @@ impl App {
     /// Under the top bar: the slicer is open, and/or it changed presets since the last load.
     fn slicer_bar(&mut self, ui: &mut egui::Ui) {
         let name = self.settings.slicer.name();
-        let sync_off = self.settings.slicer == Slicer::CrealityPrint
-            && self.data.as_ref().is_some_and(|d| d.store.sync_user_presets == Some(false));
-        if sync_off && !self.settings.hide_sync_off_note {
+        let cloud_sync = if self.settings.slicer == Slicer::CrealityPrint { self.data.as_ref().and_then(|d| d.store.sync_user_presets) } else { None };
+        let shared = crate::shared::folder().is_some();
+        if cloud_sync == Some(false) && !shared && !self.settings.hide_sync_off_note {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     sev_color(Severity::Warn),
-                    "\"Sync user presets\" is off in Creality Print: filaments made on other computers don't show up here, and the ones made here stay on this computer.",
+                    "Filaments made on other computers don't show up here, and the ones made here stay on this computer: \
+                     no shared folder is set and \"Sync user presets\" is off in Creality Print.",
                 )
                 .on_hover_text(
-                    "Creality Print moves presets between computers through the Creality cloud only when \"Sync user presets\" is on \
-                     (Creality Print → Preferences). Turn it on there and restart Creality Print to get them. \
-                     If you don't use the cloud, hide this note.",
+                    "Share them through a folder every computer can reach (⚙ Settings → Share between computers), or through the \
+                     Creality cloud (\"Sync user presets\" in Creality Print → Preferences, then restart Creality Print). \
+                     With only one computer, hide this note.",
                 );
                 if ui.small_button("Hide").on_hover_text("Don't show this again on this computer (Settings can show it again)").clicked() {
                     self.settings.hide_sync_off_note = true;
@@ -1448,6 +1609,21 @@ impl App {
                 }
             });
         }
+        if cloud_sync == Some(true) && shared && !self.settings.hide_both_sync_note {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    sev_color(Severity::Warn),
+                    "Filaments go between computers twice: through the shared folder and through the Creality cloud. \
+                     Turn off \"Sync user presets\" in Creality Print → Preferences so the two don't undo each other's changes.",
+                )
+                .on_hover_text("The shared folder does the same job without the cloud. Keep the cloud only if a computer without the shared folder needs these filaments.");
+                if ui.small_button("Hide").on_hover_text("Don't show this again on this computer (Settings can show it again)").clicked() {
+                    self.settings.hide_both_sync_note = true;
+                    self.settings.save();
+                }
+            });
+        }
+        self.sync_bar(ui);
         if self.slicer_open && self.restart_needed {
             ui.colored_label(
                 sev_color(Severity::Warn),
@@ -1590,6 +1766,13 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs(3));
             if self.inventory.changed_elsewhere() {
                 self.inventory = Inventory::load().unwrap_or_default();
+            }
+            // Another computer saved filaments there (or the folder is back): sync them.
+            let stamp = crate::shared::presets_stamp();
+            let idle = self.rx.is_none() && self.job_rx.is_none() && self.wizard_rx.is_none() && self.data.is_some();
+            if stamp.is_some() && stamp != self.presets_seen && idle {
+                self.presets_seen = stamp;
+                self.refresh();
             }
         }
         let busy = self.job_rx.is_some();
