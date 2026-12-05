@@ -525,6 +525,93 @@ pub fn delete(store: &CpStore, name: &str) -> Result<PathBuf> {
     Ok(bdir)
 }
 
+/// Check a new name for user preset `old`; returns it trimmed.
+pub fn check_new_name(store: &CpStore, old: &str, new: &str) -> Result<String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err(anyhow!("give the preset a name"));
+    }
+    if new == old {
+        return Err(anyhow!("that is already its name"));
+    }
+    if new.contains('/') || new.contains('\\') {
+        return Err(anyhow!("the name can't contain / or \\"));
+    }
+    if store.system.contains_key(new) {
+        return Err(anyhow!("a {} system preset already has that name", store.slicer.name()));
+    }
+    // Case-only changes of its own name are fine; any other preset by that name (in any case,
+    // since Windows file names ignore case) is not.
+    if store.user.iter().any(|p| p.name != old && p.name.eq_ignore_ascii_case(new)) {
+        return Err(anyhow!("a preset called \"{new}\" already exists in {}", store.slicer.name()));
+    }
+    Ok(new.to_string())
+}
+
+/// What a rename did to the preset files.
+#[derive(Debug)]
+pub struct Renamed {
+    pub backup: PathBuf,
+    /// The old preset's cloud id (to delete: the slicer would download it again under the old name).
+    pub old_cloud_id: Option<String>,
+    /// User presets that inherited from it and now name the new one.
+    pub children: Vec<String>,
+}
+
+/// Rename user preset `old` to `new`: the file moves to `<new>.json` (same folder) with its
+/// `name` and `filament_settings_id`, and its `.info` loses the cloud id and is flagged for
+/// upload, so Creality Print uploads it as a new cloud preset. User presets that inherit from it
+/// follow. Everything changed is backed up first.
+pub fn rename(store: &CpStore, old: &str, new: &str) -> Result<Renamed> {
+    let new = check_new_name(store, old, new)?;
+    let path = user_file(store, old)?;
+    let info = path.with_extension("info");
+    let children: Vec<&crate::cp_store::Preset> = store.user.iter().filter(|p| p.inherits() == Some(old)).collect();
+    let mut files = vec![path.clone(), info.clone()];
+    files.extend(children.iter().flat_map(|c| [c.path.clone(), c.path.with_extension("info")]));
+    let backup = crate::backup::copy_files(&files, "preset-rename")?;
+
+    let mut j: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let o = j.as_object_mut().ok_or_else(|| anyhow!("preset is not a JSON object"))?;
+    o.insert("name".into(), json!(new));
+    if let Some(v) = o.get_mut("filament_settings_id") {
+        *v = if v.is_string() { json!(new) } else { json!([new]) };
+    }
+    let old_info = std::fs::read_to_string(&info).ok().map(|t| crate::cp_store::parse_info(&t)).unwrap_or_default();
+    let uid = (!old_info.user_id.is_empty()).then_some(old_info.user_id.as_str());
+    let base_id = if old_info.base_id.is_empty() { o.get("base_id").and_then(Value::as_str).unwrap_or("").to_string() } else { old_info.base_id.clone() };
+    let new_path = path.with_file_name(format!("{new}.json"));
+    // Old files go first: on Windows a case-only rename is the same file.
+    std::fs::remove_file(&path)?;
+    if info.exists() {
+        std::fs::remove_file(&info)?;
+    }
+    let written = (|| -> Result<()> {
+        std::fs::write(&new_path, serde_json::to_string_pretty(&j)?)?;
+        std::fs::write(new_path.with_extension("info"), info_text(uid, "", &base_id))?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::copy(backup.join(path.file_name().unwrap()), &path);
+        let _ = std::fs::copy(backup.join(info.file_name().unwrap()), &info);
+        return Err(e.context("writing the renamed preset (the old one was put back)"));
+    }
+
+    let mut child_names = vec![];
+    for c in children {
+        let mut cj: Value = serde_json::from_str(&std::fs::read_to_string(&c.path)?)?;
+        cj["inherits"] = json!(new);
+        std::fs::write(&c.path, serde_json::to_string_pretty(&cj)?)?;
+        mark_for_upload(&c.path)?;
+        child_names.push(c.name.clone());
+    }
+    Ok(Renamed {
+        backup,
+        old_cloud_id: Some(old_info.setting_id).filter(|s| !s.is_empty()),
+        children: child_names,
+    })
+}
+
 /// Set single settings in a user preset file (values stored as one-element string arrays).
 pub fn set_values(store: &CpStore, name: &str, values: &[(&str, &str)]) -> Result<PathBuf> {
     let path = user_file(store, name)?;
@@ -585,5 +672,79 @@ mod copy_tests {
                 Err(e) => println!("{}: {e:#}\n", p.name),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A copy of the test slicer folder, with a child preset inheriting from "Elegoo PLA".
+    fn fixture(tag: &str) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");
+        let dst = std::env::temp_dir().join(format!("fm-rename-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dst);
+        let st = std::process::Command::new("cp").arg("-r").arg(&src).arg(&dst).status().unwrap();
+        assert!(st.success());
+        let fil = dst.join("user/1000000000/filament");
+        std::fs::write(fil.join("Child.json"), r#"{"name":"Child","inherits":"Elegoo PLA","from":"User"}"#).unwrap();
+        std::fs::write(fil.join("Child.info"), "sync_info = \nuser_id = 1000000000\nsetting_id = c1\nbase_id = \nupdated_time = 1\n").unwrap();
+        dst
+    }
+
+    #[test]
+    fn rename_moves_file_name_and_children() {
+        let root = fixture("ok");
+        let store = CpStore::load(&root).unwrap();
+        let r = rename(&store, "Elegoo PLA", "  Elegoo PLA Black ").unwrap();
+        assert_eq!(r.old_cloud_id.as_deref(), Some("6a23ee8c675aeed975fc9f9e"));
+        assert_eq!(r.children, vec!["Child".to_string()]);
+
+        let fil = root.join("user/1000000000/filament");
+        assert!(!fil.join("Elegoo PLA.json").exists());
+        assert!(!fil.join("Elegoo PLA.info").exists());
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(fil.join("Elegoo PLA Black.json")).unwrap()).unwrap();
+        assert_eq!(j["name"], json!("Elegoo PLA Black"));
+        assert_eq!(j["filament_settings_id"], json!(["Elegoo PLA Black"]));
+        let info = crate::cp_store::parse_info(&std::fs::read_to_string(fil.join("Elegoo PLA Black.info")).unwrap());
+        assert_eq!(info.setting_id, "", "a new cloud preset, not the old one's id");
+        assert_eq!(info.user_id, "1000000000");
+        assert_eq!(info.base_id, "GFSA04");
+        assert!(std::fs::read_to_string(fil.join("Elegoo PLA Black.info")).unwrap().contains("sync_info = update"));
+
+        let store = CpStore::load(&root).unwrap();
+        assert_eq!(store.find("Child").unwrap().inherits(), Some("Elegoo PLA Black"));
+        assert!(std::fs::read_to_string(fil.join("Child.info")).unwrap().contains("sync_info = update"));
+        // The effective values still come through the renamed parent.
+        assert!(store.resolve(store.find("Child").unwrap()).contains_key("filament_vendor"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rename_in_base_folder_stays_there() {
+        let root = fixture("base");
+        let store = CpStore::load(&root).unwrap();
+        let old = "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle";
+        rename(&store, old, "Anycubic PLA Black @Creality K2 Pro 0.4 nozzle").unwrap();
+        let base = root.join("user/1000000000/filament/base");
+        assert!(base.join("Anycubic PLA Black @Creality K2 Pro 0.4 nozzle.json").exists());
+        assert!(!base.join(format!("{old}.json")).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rename_refuses_bad_names() {
+        let root = fixture("bad");
+        let store = CpStore::load(&root).unwrap();
+        assert!(check_new_name(&store, "Elegoo PLA", "").is_err());
+        assert!(check_new_name(&store, "Elegoo PLA", "Elegoo PLA").is_err());
+        assert!(check_new_name(&store, "Elegoo PLA", "a/b").is_err());
+        assert!(check_new_name(&store, "Elegoo PLA", "child").is_err(), "another preset, other case");
+        assert!(check_new_name(&store, "Elegoo PLA", "Generic PLA @Creality K2 Pro 0.4 nozzle").is_err(), "system preset");
+        assert_eq!(check_new_name(&store, "Elegoo PLA", "elegoo pla").unwrap(), "elegoo pla", "case-only change of its own name");
+        assert!(rename(&store, "Elegoo PLA", "Child").is_err());
+        assert!(root.join("user/1000000000/filament/Elegoo PLA.json").exists(), "nothing changed");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

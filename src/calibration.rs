@@ -320,6 +320,23 @@ impl Log {
     pub fn stamp() -> Option<std::time::SystemTime> {
         crate::shared::modified(LOG_FILE)
     }
+    /// Move `old`'s results to `new` (after any `new` already has). False if `old` had none.
+    pub fn rename_in(&mut self, old: &str, new: &str) -> bool {
+        let Some(mut v) = self.0.remove(old) else { return false };
+        let e = self.0.entry(new.to_string()).or_default();
+        e.append(&mut v);
+        e.sort_by(|a, b| a.date.cmp(&b.date));
+        true
+    }
+    /// Rename a preset in the saved log. Reads the file again first.
+    pub fn rename(old: &str, new: &str) -> Result<bool> {
+        let mut l = Self::load();
+        if !l.rename_in(old, new) {
+            return Ok(false);
+        }
+        crate::shared::write(LOG_FILE, &serde_json::to_string_pretty(&l)?)?;
+        Ok(true)
+    }
     pub fn last(&self, preset: &str, step: Step) -> Option<&Entry> {
         self.0.get(preset)?.iter().rev().find(|e| e.step == step)
     }
@@ -339,6 +356,18 @@ mod tests {
         let (v, _) = result(Step::Shrinkage, &cur, &Input::Measured { size: 50.0, x: 49.9, y: 49.9, z: 50.0 }).unwrap();
         assert_eq!(v[0].1, "99.3%");
         assert!(result(Step::Tolerance, &cur, &Input::Value(0.0)).is_err());
+    }
+
+    #[test]
+    fn log_rename_merges_by_date() {
+        let e = |date: &str| Entry { step: Step::FlowPass1, date: date.into(), input: Input::Value(0.0), values: vec![], summary: date.into() };
+        let mut l = Log::default();
+        l.0.insert("Old".into(), vec![e("2026-11-01"), e("2026-12-03")]);
+        l.0.insert("New".into(), vec![e("2026-12-01")]);
+        assert!(l.rename_in("Old", "New"));
+        assert!(!l.0.contains_key("Old"));
+        assert_eq!(l.0["New"].iter().map(|e| e.date.as_str()).collect::<Vec<_>>(), ["2026-11-01", "2026-12-01", "2026-12-03"]);
+        assert!(!l.rename_in("Missing", "New"));
     }
 
     fn cur() -> Current {

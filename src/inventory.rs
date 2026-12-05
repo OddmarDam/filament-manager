@@ -106,6 +106,16 @@ impl Inventory {
         self.spools.retain(|s| s.id != id);
     }
 
+    /// Point spools of preset `old` at `new`; returns how many changed.
+    pub fn rename_preset(&mut self, old: &str, new: &str) -> usize {
+        let mut n = 0;
+        for s in self.spools.iter_mut().filter(|s| s.preset == old) {
+            s.preset = new.to_string();
+            n += 1;
+        }
+        n
+    }
+
     /// Grams on hand per preset, counting only spools not marked empty.
     pub fn on_hand(&self, preset: &str) -> (usize, f64) {
         let v: Vec<&Spool> = self.spools.iter().filter(|s| !s.empty && s.preset == preset).collect();
@@ -128,6 +138,14 @@ pub fn empty_spool_weight(db: &[crate::spoolman::Filament], vendor: &str, materi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_preset_moves_only_its_spools() {
+        let mk = |id, preset: &str| Spool { id, preset: preset.into(), ..spool() };
+        let mut inv = Inventory { spools: vec![mk(1, "A"), mk(2, "B"), mk(3, "A")], loaded: None };
+        assert_eq!(inv.rename_preset("A", "C"), 2);
+        assert_eq!(inv.spools.iter().map(|s| s.preset.as_str()).collect::<Vec<_>>(), ["C", "B", "C"]);
+    }
 
     fn spool() -> Spool {
         Spool {

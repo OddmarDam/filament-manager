@@ -11,6 +11,9 @@ use eframe::egui::{self, Color32, RichText, Sense, vec2};
 use crate::ui_util::{BUSY, PRINTING, gated};
 use std::sync::mpsc::{Receiver, channel};
 
+mod actions;
+use actions::{Section, act_buttons, act_menu, take_job};
+
 pub struct Loaded {
     pub store: CpStore,
     pub cloud: Option<Vec<CloudItem>>,
@@ -81,6 +84,8 @@ pub struct App {
     /// The slicer saved filaments: send them to the shared folder once its folder is quiet.
     send_pending: bool,
     send_rx: Option<Receiver<anyhow::Result<Option<crate::preset_sync::Report>>>>,
+    /// Select this filament once the list has loaded again (e.g. after a rename).
+    select_after: Option<String>,
 }
 
 /// Background work started from the detail panel.
@@ -88,6 +93,9 @@ pub enum Job {
     Push(String),
     /// Delete a local preset; `cloud` is its cloud id when the cloud copy goes too.
     Delete { name: String, printer: bool, cloud: Option<String> },
+    /// Rename a local preset. `printer`: its entries on the printer's list, renamed too (empty:
+    /// leave the printer alone). `cloud`: delete the old cloud copy.
+    Rename { old: String, new: String, printer: Vec<String>, cloud: bool },
     /// Delete a preset that is only in the cloud (no local file).
     DeleteCloud(String),
     /// Opens the "Edit values" window (no background work).
@@ -191,6 +199,7 @@ impl App {
             conflict_sel: 0,
             send_pending: false,
             send_rx: None,
+            select_after: None,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -283,7 +292,7 @@ impl App {
         }
         let nozzle = self.nozzle();
         let rows = model::build(&Inputs { store: &store, cloud: cloud.as_deref(), printer: printer.as_ref(), nozzle: &nozzle });
-        self.selected = None;
+        self.selected = self.select_after.take().and_then(|n| rows.iter().position(|r| r.name == n));
         self.ext.clear();
         let watch_dirs = crate::watch::dirs(&store);
         // An empty snapshot makes the first check compare the files with what was just loaded.
@@ -605,14 +614,16 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        let picked = egui::CentralPanel::default().show(ui, |ui| {
+            let mut clicked = None;
+            let mut menu_pick = None;
             ui.horizontal(|ui| {
                 ui.label("Filter");
                 ui.text_edit_singleline(&mut self.filter);
                 ui.checkbox(&mut self.only_issues, "only problems");
             });
             ui.separator();
-            let Some(d) = &self.data else { return };
+            let Some(d) = &self.data else { return None };
             let f = self.filter.to_lowercase();
             let visible: Vec<usize> = (0..d.rows.len())
                 .filter(|&i| {
@@ -644,9 +655,10 @@ impl eframe::App for App {
                 })
                 .body(|body| {
                     body.rows(22.0, visible.len(), |mut row| {
+                        let selected = self.selected;
                         let i = visible[row.index()];
                         let r = &d.rows[i];
-                        row.set_selected(self.selected == Some(i));
+                        row.set_selected(selected == Some(i));
                         row.col(|ui| {
                             ui.label(&r.name);
                         });
@@ -674,12 +686,33 @@ impl eframe::App for App {
                                 }
                             });
                         });
-                        if row.response().clicked() {
-                            self.selected = Some(i);
+                        let resp = row.response();
+                        if resp.clicked() || resp.secondary_clicked() {
+                            clicked = Some(i);
                         }
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(180.0);
+                            if let Some(a) = act_menu(ui, &self.actions(d, r), d.store.slicer) {
+                                menu_pick = Some((i, a));
+                            }
+                        });
                     });
                 });
+            if let Some(i) = clicked {
+                return Some((i, None));
+            }
+            menu_pick.map(|(i, a)| (i, Some(a)))
         });
+        // A right-click selects the row too, so a confirmation it asks for shows in the panel.
+        if let Some((i, act)) = picked.inner {
+            self.selected = Some(i);
+            if let (Some(a), Some(d)) = (act, &self.data) {
+                let mut acts = self.actions(d, &d.rows[i]);
+                if let Some(job) = take_job(&mut acts, a) {
+                    self.run_job(job);
+                }
+            }
+        }
     }
 }
 
@@ -756,58 +789,23 @@ impl App {
             let no_printer = (d.printer.is_none(), "The printer didn't answer at the last refresh; see the error below the top bar, then ⟳ Refresh.");
             let confirm_id = egui::Id::NULL.with(("confirm-delete", &p.name));
             let confirming = ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Printer").weak()).on_hover_text("The printer's filament list (touchscreen and CFS). Each change restarts the touchscreen (~30 s).");
-                let label = if r.printer.is_empty() { "Add" } else { "Update" };
-                if gated(ui, &[busy, no_host, no_printer, printing], egui::Button::new(label))
-                    .on_hover_text(if r.printer.is_empty() { "Add this filament to the printer's filament list over SSH (touchscreen restarts ~30 s)" } else { "Write this preset's current settings to the printer's filament list over SSH (touchscreen restarts ~30 s)" })
-                    .clicked()
-                {
-                    job = Some(Job::Push(p.name.clone()));
-                }
-                if let (Some(snap), Some(&first)) = (&d.printer, r.printer.first()) {
-                    let rid = egui::Id::NULL.with(("confirm-remove-printer", &snap.materials[first].name));
-                    if gated(ui, &[busy, no_host, printing], egui::Button::new("Remove…"))
-                        .on_hover_text("Take it off the printer's list (the touchscreen and the CFS). The slicer preset stays.")
-                        .clicked()
-                    {
-                        ui.ctx().data_mut(|m| m.insert_temp(rid, true));
+            let mut acts = self.actions(d, r);
+            let mut pick = None;
+            for sec in [Section::Printer, Section::Preset] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(sec.short()).weak()).on_hover_text(sec.hover(d.store.slicer));
+                    pick = pick.or(act_buttons(ui, &acts, sec));
+                    if sec == Section::Printer && busy.0 {
+                        ui.spinner();
                     }
-                }
-                if busy.0 {
-                    ui.spinner();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Preset").weak()).on_hover_text(format!("This filament's preset in {}", d.store.slicer.name()));
-                if gated(ui, &[busy], egui::Button::new("Edit values…")).on_hover_text("Flow, pressure advance, temperatures… e.g. after calibrating").clicked() {
-                    job = Some(Job::Edit(p.name.clone()));
-                }
-                if gated(ui, &[busy], egui::Button::new("Calibrate…")).on_hover_text("This filament in the step-by-step calibration helper").clicked() {
-                    job = Some(Job::Calibrate(p.name.clone()));
-                }
-                if gated(ui, &[busy], egui::Button::new("Compare…"))
-                    .on_hover_text("Compare with the maker's values in SpoolmanDB, and choose which to adopt")
-                    .clicked()
-                {
-                    job = Some(Job::Compare(p.name.clone()));
-                }
-                let other = d.store.slicer.other().name();
-                let missing = format!("{other} isn't installed (no {other} settings folder found).");
-                let not_installed = (d.store.slicer.other().find_root().is_err(), missing.as_str());
-                if gated(ui, &[busy, not_installed], egui::Button::new(format!("Copy to {other}")))
-                    .on_hover_text(format!(
-                        "Make the same filament in {other}, on top of {other}'s own preset for this material and printer. \
-                         Replaces an existing copy there (backed up first)."
-                    ))
-                    .clicked()
-                {
-                    job = Some(Job::Copy(p.name.clone()));
-                }
-                if !confirming && gated(ui, &[busy], egui::Button::new("Delete…")).clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
-                }
-            });
+                });
+            }
+            if let Some(i) = pick {
+                job = take_job(&mut acts, i);
+            }
+            if let Some(j) = self.rename_confirm(ui, r) {
+                job = Some(j);
+            }
             if let Some(j) = self.remove_printer_confirm(ui, r) {
                 job = Some(j);
             }
@@ -909,7 +907,6 @@ impl App {
                     ui.label(format!("modified {}", t.format("%Y-%m-%d %H:%M")));
                 }
                 if r.local.is_none() && d.store.login.is_some() {
-                    let busy = (self.job_rx.is_some(), BUSY);
                     let cid = egui::Id::NULL.with(("confirm-delete-cloud-only", &c.id));
                     if ui.ctx().data(|m| m.get_temp::<bool>(cid)).unwrap_or(false) {
                         ui.group(|ui| {
@@ -924,11 +921,11 @@ impl App {
                                 }
                             });
                         });
-                    } else if gated(ui, &[busy], egui::Button::new("Delete from cloud…"))
-                        .on_hover_text("It has no local preset; deleting it stops Creality Print from downloading it again.")
-                        .clicked()
-                    {
-                        ui.ctx().data_mut(|m| m.insert_temp(cid, true));
+                    } else {
+                        let mut acts = self.actions(d, r);
+                        if let Some(i) = act_buttons(ui, &acts, Section::Cloud) {
+                            job = take_job(&mut acts, i);
+                        }
                     }
                 }
             }
@@ -946,26 +943,11 @@ impl App {
 
         if let Some(snap) = &d.printer {
             ui.strong(format!("Printer entries ({})", r.printer.len()));
-            let busy = (self.job_rx.is_some(), BUSY);
-            let printing = (self.printing(), PRINTING);
-            let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
-            let pname = r.printer.first().map(|&i| snap.materials[i].name.clone()).unwrap_or_default();
             if !r.printer.is_empty() {
-                let confirm_id = egui::Id::NULL.with(("confirm-remove-printer", &pname));
                 ui.horizontal(|ui| {
-                    if r.printer.len() > 1
-                        && gated(ui, &[busy, printing, no_host], egui::Button::new("Keep one copy"))
-                            .on_hover_text(format!("Remove the other {} copies of \"{pname}\" from the printer's list (keeps the newest). The touchscreen restarts once.", r.printer.len() - 1))
-                            .clicked()
-                    {
-                        job = Some(Job::CleanPrinter { remove: vec![], dedupe: vec![pname.clone()] });
-                    }
-                    if r.local.is_none()
-                        && gated(ui, &[busy, printing, no_host], egui::Button::new("Remove from printer…"))
-                            .on_hover_text("Take it off the printer's list; it is no longer in your slicer.")
-                            .clicked()
-                    {
-                        ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
+                    let mut acts = self.actions(d, r);
+                    if let Some(i) = act_buttons(ui, &acts, Section::PrinterList) {
+                        job = take_job(&mut acts, i);
                     }
                 });
                 if r.local.is_none() {
@@ -1296,8 +1278,11 @@ impl App {
 impl App {
     fn run_job(&mut self, job: Job) {
         let Some(d) = &self.data else { return };
-        if self.slicer_open && matches!(job, Job::Delete { .. } | Job::Save(_)) {
+        if self.slicer_open && matches!(job, Job::Delete { .. } | Job::Save(_) | Job::Rename { .. }) {
             self.restart_needed = true;
+        }
+        if let Job::Rename { new, .. } = &job {
+            self.select_after = Some(new.trim().to_string());
         }
         if let Job::Calibrate(name) = &job {
             self.calib = Some(crate::cal_ui::Helper::new(name));
@@ -1367,6 +1352,51 @@ impl App {
                             path.display(),
                             to.slicer.name()
                         ))
+                    }
+                    Job::Rename { old, new, printer, cloud } => {
+                        let new = new.trim().to_string();
+                        let r = crate::new_filament::rename(&store, &old, &new)?;
+                        let mut msg = format!("Renamed \"{old}\" to \"{new}\" (backup in {}).", r.backup.display());
+                        if !r.children.is_empty() {
+                            msg += &format!(" {} preset(s) based on it now name the new one.", r.children.len());
+                        }
+                        match (&r.old_cloud_id, &store.login, cloud) {
+                            (Some(id), Some(login), true) => match crate::cloud::delete(login, id) {
+                                Ok(()) => msg += " Old cloud copy deleted; the new name uploads at the slicer's next sync.",
+                                Err(e) => msg += &format!(" Old cloud copy NOT deleted ({e:#}); Creality Print may download it again under the old name."),
+                            },
+                            (Some(_), None, _) => msg += " Not logged in: the old cloud copy is still there.",
+                            _ => {}
+                        }
+                        match crate::inventory::Inventory::load() {
+                            Ok(mut inv) => {
+                                let n = inv.rename_preset(&old, &new);
+                                if n > 0 {
+                                    match inv.save() {
+                                        Ok(()) => msg += &format!(" {n} spool(s) moved to the new name."),
+                                        Err(e) => msg += &format!(" Spools NOT changed: {e:#}"),
+                                    }
+                                }
+                            }
+                            Err(e) => msg += &format!(" Spools NOT changed: {e:#}"),
+                        }
+                        match crate::calibration::Log::rename(&old, &new) {
+                            Ok(true) => msg += " Calibration log moved too.",
+                            Ok(false) => {}
+                            Err(e) => msg += &format!(" Calibration log NOT changed: {e:#}"),
+                        }
+                        if !printer.is_empty() {
+                            let store = CpStore::open(slicer, &root)?;
+                            let p = store.find(&new).ok_or_else(|| anyhow::anyhow!("no preset {new}"))?;
+                            let color = cp_store::first_str(store.resolve(p).get("default_filament_colour"))
+                                .filter(|c| c.len() == 7)
+                                .unwrap_or_else(|| "#000000".into());
+                            match crate::printer_db::add_filament_replacing(&host, &store, &new, &slot_edit::display_name(&new), &color, &printer) {
+                                Ok(m) => msg += &format!(" {m}"),
+                                Err(e) => msg += &format!(" Printer list NOT changed: {e:#}"),
+                            }
+                        }
+                        Ok(msg)
                     }
                     Job::Delete { name, printer, cloud } => {
                         let b = crate::new_filament::delete(&store, &name)?;

@@ -297,18 +297,39 @@ pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::pat
 
 /// Add or update one filament on the printer and wait until it shows up.
 pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name: &str, color: &str) -> Result<String> {
+    add_filament_replacing(host, store, preset_name, display_name, color, &[])
+}
+
+/// Like `add_filament`, and in the same write (one touchscreen restart) remove the entries named
+/// in `replaces`: a renamed filament's old entries.
+pub fn add_filament_replacing(host: &str, store: &CpStore, preset_name: &str, display_name: &str, color: &str, replaces: &[String]) -> Result<String> {
     let mut db = read(host)?;
+    let replaces: Vec<String> = replaces.iter().filter(|n| n.as_str() != display_name).cloned().collect();
+    // A renamed filament keeps its own-brand id, so its refill group stays the same.
+    let old_id = list(&db)
+        .iter()
+        .filter(|m| m.pointer("/base/name").and_then(Value::as_str).is_some_and(|n| replaces.iter().any(|r| r == n)))
+        .filter_map(|m| m.pointer("/base/id").and_then(Value::as_str))
+        .find(|id| id.parse::<u32>().is_ok_and(|n| n >= FIRST_OWN_ID))
+        .map(String::from);
+    let removed = prune(&mut db, &replaces, &[]);
     // Keep the name the printer already uses for this preset (older entries carry the full name).
     let has = |n: &str| list(&db).iter().any(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(n));
     let display_name = if !has(display_name) && has(preset_name) { preset_name } else { display_name };
-    let entry = entry_from_preset(store, preset_name, display_name, color, &db)?;
+    let mut entry = entry_from_preset(store, preset_name, display_name, color, &db)?;
     let brand = entry.pointer("/base/brand").and_then(Value::as_str).unwrap_or("Generic").to_string();
+    if let (Some(id), true) = (&old_id, brand != "Generic") {
+        entry["base"]["id"] = json!(id);
+    }
     let mtype = entry.pointer("/base/meterialType").and_then(Value::as_str).unwrap_or_default().to_string();
     // Without own brands the touchscreen menu file is left alone, as before.
     let mut options = if custom_brands() { read_options(host)? } else { None };
     match options.as_mut() {
         Some(o) => {
             // The name moves if the brand or type changed since it was last added.
+            for n in &replaces {
+                options_remove(o, n);
+            }
             options_remove(o, display_name);
             options_add(o, &brand, &mtype, display_name);
         }
@@ -327,9 +348,13 @@ pub fn add_filament(host: &str, store: &CpStore, preset_name: &str, display_name
         std::thread::sleep(std::time::Duration::from_secs(5));
         if let Ok(snap) = crate::printer::fetch(host) {
             if snap.materials.iter().any(|m| m.name == display_name) {
+                let what = match (removed, replaced) {
+                    (0, true) => "Updated".to_string(),
+                    (0, false) => "Added".to_string(),
+                    _ => format!("Renamed {} to", replaces.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")),
+                };
                 return Ok(format!(
-                    "{} \"{display_name}\" (brand {brand}) on the printer ({} materials). Old list backed up in {}",
-                    if replaced { "Updated" } else { "Added" },
+                    "{what} \"{display_name}\" (brand {brand}) on the printer ({} materials). Old list backed up in {}",
                     snap.materials.len(),
                     bdir.display()
                 ));
