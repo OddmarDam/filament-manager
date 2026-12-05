@@ -1,5 +1,5 @@
-//! What can be done with a filament: one list for the detail panel's buttons and the list's
-//! right-click menu, so both offer the same things with the same reasons when they can't.
+//! What can be done with a filament: one list for the right-click menu in the filament list and
+//! the detail panel's Actions menu, with the reason when something can't be done now.
 
 use super::{App, Job, Loaded, Severity, sev_color};
 use crate::cp_store::Slicer;
@@ -23,21 +23,12 @@ pub enum Section {
 }
 
 impl Section {
-    /// The label in front of the panel's buttons.
-    pub fn short(self) -> &'static str {
+    fn short(self) -> &'static str {
         match self {
             Section::Printer => "Printer",
             Section::Preset => "Preset",
             Section::Cloud => "Cloud",
             Section::PrinterList => "Printer entries",
-        }
-    }
-    pub fn hover(self, slicer: Slicer) -> String {
-        match self {
-            Section::Printer => "The printer's filament list (touchscreen and CFS). Each change restarts the touchscreen (~30 s).".into(),
-            Section::Preset => format!("This filament's preset in {}", slicer.name()),
-            Section::Cloud => "The copy in your Creality cloud account".into(),
-            Section::PrinterList => "The entries on the printer's filament list".into(),
         }
     }
     /// The heading in the right-click menu.
@@ -98,23 +89,6 @@ fn clicked(ctx: &egui::Context, a: &Act) -> bool {
         }
         Do::Job(_) => true,
     }
-}
-
-/// The buttons of one section. Returns the index of a clicked job; confirmations open by
-/// themselves, and their buttons hide while open.
-pub fn act_buttons(ui: &mut egui::Ui, acts: &[Act], sec: Section) -> Option<usize> {
-    let mut pick = None;
-    for (i, a) in acts.iter().enumerate().filter(|(_, a)| a.section == sec) {
-        if let Do::Ask(id) = a.run {
-            if is_open(ui.ctx(), id) {
-                continue;
-            }
-        }
-        if gated(ui, &a.blocked, egui::Button::new(&a.label)).on_hover_text(&a.hover).clicked() && clicked(ui.ctx(), a) {
-            pick = Some(i);
-        }
-    }
-    pick
 }
 
 /// The right-click menu: every action, under its section's heading.

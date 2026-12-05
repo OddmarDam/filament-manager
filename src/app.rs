@@ -12,7 +12,7 @@ use crate::ui_util::{BUSY, PRINTING, gated};
 use std::sync::mpsc::{Receiver, channel};
 
 mod actions;
-use actions::{Section, act_buttons, act_menu, take_job};
+use actions::{act_menu, take_job};
 
 pub struct Loaded {
     pub store: CpStore,
@@ -754,7 +754,7 @@ impl App {
     fn detail(&self, ui: &mut egui::Ui) -> Option<Job> {
         let mut job = None;
         let (Some(d), Some(i)) = (&self.data, self.selected) else {
-            ui.weak("Select a filament");
+            ui.weak("Select a filament. Right-click one in the list for what you can do with it.");
             return None;
         };
         let r = &d.rows[i];
@@ -762,6 +762,24 @@ impl App {
         for is in &r.issues {
             ui.colored_label(sev_color(is.severity()), format!("• {}", is.text()));
         }
+        // The same menu as a right-click on the row in the list.
+        ui.horizontal(|ui| {
+            let mut acts = self.actions(d, r);
+            let pick = ui
+                .menu_button("Actions ▾", |ui| {
+                    ui.set_min_width(180.0);
+                    act_menu(ui, &acts, d.store.slicer)
+                })
+                .inner
+                .flatten();
+            if let Some(i) = pick {
+                job = take_job(&mut acts, i);
+            }
+            if self.job_rx.is_some() {
+                ui.spinner();
+            }
+            ui.weak("or right-click it in the list");
+        });
         ui.separator();
 
         if let Some(li) = r.local {
@@ -783,26 +801,11 @@ impl App {
             if n > 0 {
                 ui.label(format!("On hand: {n} spool(s), {:.0} g", g));
             }
-            let busy = (self.job_rx.is_some(), BUSY);
             let printing = (self.printing(), PRINTING);
             let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
             let no_printer = (d.printer.is_none(), "The printer didn't answer at the last refresh; see the error below the top bar, then ⟳ Refresh.");
             let confirm_id = egui::Id::NULL.with(("confirm-delete", &p.name));
             let confirming = ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false);
-            let mut acts = self.actions(d, r);
-            let mut pick = None;
-            for sec in [Section::Printer, Section::Preset] {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(sec.short()).weak()).on_hover_text(sec.hover(d.store.slicer));
-                    pick = pick.or(act_buttons(ui, &acts, sec));
-                    if sec == Section::Printer && busy.0 {
-                        ui.spinner();
-                    }
-                });
-            }
-            if let Some(i) = pick {
-                job = take_job(&mut acts, i);
-            }
             if let Some(j) = self.rename_confirm(ui, r) {
                 job = Some(j);
             }
@@ -921,11 +924,6 @@ impl App {
                                 }
                             });
                         });
-                    } else {
-                        let mut acts = self.actions(d, r);
-                        if let Some(i) = act_buttons(ui, &acts, Section::Cloud) {
-                            job = take_job(&mut acts, i);
-                        }
                     }
                 }
             }
@@ -944,12 +942,6 @@ impl App {
         if let Some(snap) = &d.printer {
             ui.strong(format!("Printer entries ({})", r.printer.len()));
             if !r.printer.is_empty() {
-                ui.horizontal(|ui| {
-                    let mut acts = self.actions(d, r);
-                    if let Some(i) = act_buttons(ui, &acts, Section::PrinterList) {
-                        job = take_job(&mut acts, i);
-                    }
-                });
                 if r.local.is_none() {
                     if let Some(j) = self.remove_printer_confirm(ui, r) {
                         job = Some(j);

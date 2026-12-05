@@ -22,7 +22,10 @@ all fits together.
 - **Overview**: every filament with where it lives (local / cloud / printer ×N / CFS slot) and problems
   flagged: duplicate printer entries, printer entries whose preset is gone, `Copy(n)` presets, presets
   the printer can't see, presets for other nozzles. Click one for its effective settings and what it
-  changes from its parent.
+  changes from its parent. **Right-click a filament** (or use **Actions ▾** above its details) for
+  everything you can do with it: edit, calibrate, compare, copy, rename, delete, add to or remove from
+  the printer.
+- **Rename** a filament: its spools, calibration log, cloud copy and printer entry follow the new name.
 - **CFS slots**: set a slot's name, colour, temperatures and pressure advance from one of your presets.
 - **New filament** from [SpoolmanDB](https://github.com/Donkie/SpoolmanDB), from scratch, or from an
   OrcaSlicer / Bambu / Creality profile file. Creates a Creality Print preset that inherits from the
@@ -216,8 +219,8 @@ Caveats:
 Both can be open at the same time. The one rule: **Creality Print reads its filament presets only
 when it starts** (OrcaSlicer too).
 
-- **Changes to presets** (New filament, Edit values, saving a calibration, Delete, Copy to the other
-  slicer): make them in Filament Manager, then start the slicer, or restart it if it was open. On
+- **Changes to presets** (New filament, Edit values, saving a calibration, Rename, Delete, Copy to the
+  other slicer): make them in Filament Manager, then start the slicer, or restart it if it was open. On
   Windows, close the slicer first: Windows locks open files more strictly.
 - **Everything else** (CFS slots, the printer's filament list, Tidy, Spools) only talks to the printer
   or the app's own files, so the slicer can stay open.
