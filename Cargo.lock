@@ -1610,6 +1610,7 @@ dependencies = [
  "egui_extras",
  "flate2",
  "getrandom 0.4.3",
+ "image",
  "md5",
  "reqwest",
  "russh",

@@ -22,6 +22,7 @@ mod compare;
 mod cal_ui;
 mod cloud;
 mod cp_store;
+mod demo;
 mod model;
 mod printer;
 mod sim;
@@ -94,6 +95,13 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if demo::out_dir().is_some() {
+        if let Err(e) = demo::prepare() {
+            eprintln!("screenshots: {e:#}");
+            demo::cleanup();
+            std::process::exit(1);
+        }
+    }
     shared::set_folder(&settings::Settings::load().data_folder);
     if !args.is_empty() {
         if let Err(e) = cli(&args) {

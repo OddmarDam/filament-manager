@@ -56,6 +56,8 @@ pub struct Wizard {
     cp_running: bool,
     slicer: crate::cp_store::Slicer,
     cp_checked: Instant,
+    /// Screenshot mode: search for this and pick the first hit once SpoolmanDB has loaded.
+    demo: Option<String>,
 }
 
 impl Wizard {
@@ -84,9 +86,20 @@ impl Wizard {
             cp_running: false,
             slicer: Default::default(),
             cp_checked: Instant::now(),
+            demo: None,
         };
         w.load(false);
         w
+    }
+
+    /// Screenshot mode: search for `query` and pick its first hit.
+    pub fn demo(&mut self, query: &str) {
+        self.demo = Some(query.to_string());
+    }
+
+    /// The demo search has been made and its first hit picked.
+    pub fn demo_ready(&self) -> bool {
+        self.demo.is_none() && self.draft.is_some()
     }
 
     fn load(&mut self, force: bool) {
@@ -184,6 +197,10 @@ impl Wizard {
             ui.colored_label(RED, e);
         }
         let Some(db) = self.db.clone() else { return };
+        let demo = self.demo.take();
+        if let Some(q) = &demo {
+            self.query = q.clone();
+        }
         if self.query != self.searched {
             self.searched = self.query.clone();
             self.results = spoolman::search_idx(&db.items, &self.query, 300);
@@ -214,6 +231,9 @@ impl Wizard {
                 });
             }
         });
+        if demo.is_some() {
+            pick = self.results.first().copied();
+        }
         if let Some(i) = pick {
             self.picked = Some(i);
             let r = new_filament::from_spoolman(store, &db.items, &db.items[i], printer);

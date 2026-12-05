@@ -280,6 +280,11 @@ impl App {
         if close {
             ui.ctx().data_mut(|m| m.insert_temp(id, false));
         }
+        if self.shots.is_some() {
+            // Screenshot mode: the panel from the top down to this box.
+            let r = ui.min_rect();
+            ui.ctx().data_mut(|m| m.insert_temp(super::shots::crop_id(), r));
+        }
         job
     }
 }

@@ -70,6 +70,10 @@ all fits together.
   slicer, the Creality cloud list, the shared folder and update checks in one window. The top bar
   keeps quick switches for the slicer, printer address and model.
 
+| Right-click a filament | Rename it |
+|---|---|
+| ![Right-click menu](docs/screenshots/menu.png) | ![Rename](docs/screenshots/rename.png) |
+
 | New filament from SpoolmanDB | Calibration helper |
 |---|---|
 | ![New filament](docs/screenshots/new-filament.png) | ![Calibrate](docs/screenshots/calibrate.png) |
@@ -254,6 +258,12 @@ filament-manager push   "<preset>"             # add/update it on the printer's 
 filament-manager delete "<preset>" [--printer] # delete the preset (backup first), optionally from the printer too
 filament-manager set    "<preset>" key=value…  # set values in a user preset
 ```
+
+**Screenshots** (Linux): `FM_SCREENSHOTS=docs/screenshots ./target/release/filament-manager` opens the
+app on a made-up setup in a temporary folder (demo filaments, spools and calibrations, a simulated
+printer), goes through the main views by itself, saves a PNG of each and quits. Your own settings,
+presets and printer are not touched. It needs Creality Print installed (for Creality's system presets)
+and a simulated printer's list in `~/.local/share/filament-manager/simulated-printer-start/`.
 
 Backups go to `~/.local/share/filament-manager/backups/`, spools to `~/.local/share/filament-manager/spools.json`
 (or to the shared folder chosen in Settings, together with the calibration log and a copy of the user

@@ -12,6 +12,7 @@ use crate::ui_util::{BUSY, PRINTING, gated};
 use std::sync::mpsc::{Receiver, channel};
 
 mod actions;
+mod shots;
 use actions::{act_menu, take_job};
 
 pub struct Loaded {
@@ -86,6 +87,9 @@ pub struct App {
     send_rx: Option<Receiver<anyhow::Result<Option<crate::preset_sync::Report>>>>,
     /// Select this filament once the list has loaded again (e.g. after a rename).
     select_after: Option<String>,
+    /// Screenshot mode's script, and the row whose menu it shows.
+    shots: Option<shots::Shots>,
+    shot_menu: Option<String>,
 }
 
 /// Background work started from the detail panel.
@@ -156,7 +160,11 @@ fn to_hex(c: [u8; 3]) -> String {
 }
 
 impl App {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        if crate::demo::active() {
+            // eframe can't capture separate windows: draw them inside the main one and crop.
+            cc.egui_ctx.set_embed_viewports(true);
+        }
         let mut app = App {
             host: String::new(),
             settings: crate::settings::Settings::load(),
@@ -200,6 +208,8 @@ impl App {
             send_pending: false,
             send_rx: None,
             select_after: None,
+            shots: crate::demo::out_dir().map(shots::Shots::new),
+            shot_menu: None,
         };
         app.updater = crate::updater::Updater::new(!app.settings.skip_update_check);
         app.host = app.settings.host.clone();
@@ -439,7 +449,7 @@ impl eframe::App for App {
                 }
                 if let Some(d) = &self.data {
                     ui.separator();
-                    if let Some(dir) = crate::sim::dir() {
+                    if let Some(dir) = crate::sim::dir().filter(|_| !crate::demo::active()) {
                         ui.colored_label(Color32::from_rgb(0xd0, 0x80, 0x00), RichText::new("SIMULATED PRINTER").strong())
                             .on_hover_text(format!("FM_SIMULATE is set: printer reads and writes go to {}, not to a printer.", dir.display()));
                     }
@@ -690,12 +700,23 @@ impl eframe::App for App {
                         if resp.clicked() || resp.secondary_clicked() {
                             clicked = Some(i);
                         }
-                        resp.context_menu(|ui| {
+                        let mut popup = egui::Popup::context_menu(&resp);
+                        // Screenshot mode opens this row's menu by itself, next to the row.
+                        let shown = self.shot_menu.as_deref() == Some(r.name.as_str());
+                        if shown {
+                            egui::Popup::open_id(&resp.ctx, egui::Popup::default_response_id(&resp));
+                            popup = popup.at_position(resp.rect.left_top() + vec2(180.0, resp.rect.height()));
+                        }
+                        let menu = popup.show(|ui| {
                             ui.set_min_width(180.0);
                             if let Some(a) = act_menu(ui, &self.actions(d, r), d.store.slicer) {
                                 menu_pick = Some((i, a));
                             }
                         });
+                        if let (true, Some(m)) = (shown, menu) {
+                            let rect = m.response.rect.union(resp.rect.with_max_x(resp.rect.min.x + 420.0));
+                            resp.ctx.data_mut(|d| d.insert_temp(shots::crop_id(), rect));
+                        }
                     });
                 });
             if let Some(i) = clicked {
@@ -713,6 +734,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.drive_shots(&ctx);
     }
 }
 

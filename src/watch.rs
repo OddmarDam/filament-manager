@@ -163,6 +163,9 @@ pub fn changes(store: &CpStore, dirs: &[PathBuf]) -> Vec<Change> {
 
 /// Is this slicer running? (It reads presets only at startup, and may write its own copy back.)
 pub fn slicer_running(slicer: Slicer) -> bool {
+    if crate::demo::active() {
+        return false; // screenshot mode: the real slicer is none of the demo's business
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
