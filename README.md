@@ -8,6 +8,8 @@ the printer's own material list. It makes a backup before every change, but use 
 
 ![Main window: filaments, where each one lives, and the CFS slots](docs/screenshots/main.png)
 
+**How to use it:** see the [manual](docs/MANUAL.md).
+
 ## Why
 
 One filament lives in four places that drift apart: Creality Print's system presets, your user presets,
