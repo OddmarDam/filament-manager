@@ -252,6 +252,22 @@ pub fn read_options(host: &str) -> Result<Option<Value>> {
     Ok(Some(v))
 }
 
+/// Raise `result.version` by one. Phone apps that write CFS RFID tags (SpoolID) only fetch the
+/// printer's list when its version is newer than their copy, so without this they never see the
+/// filaments we add. +1 (not "now") so a later Creality cloud update, whose version is a
+/// timestamp, still counts as newer.
+fn bump_version(db: &mut Value) {
+    let Some(r) = db.get_mut("result").and_then(Value::as_object_mut) else { return };
+    let next = match r.get("version") {
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok().map(|n| json!((n + 1).to_string())),
+        Some(Value::Number(n)) => n.as_u64().map(|n| json!(n + 1)),
+        _ => None,
+    };
+    if let Some(v) = next {
+        r.insert("version".into(), v);
+    }
+}
+
 /// Back up locally, upload, swap in, restart Creality's services. Refuses during a print.
 /// `options` is written alongside the material list when given.
 pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::path::PathBuf> {
@@ -259,7 +275,9 @@ pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::pat
     if state == "printing" || state == "paused" {
         return Err(anyhow!("printer is {state}; not restarting its services now"));
     }
-    let mut files = vec![(DB, serde_json::to_string_pretty(db)?)];
+    let mut db = db.clone();
+    bump_version(&mut db);
+    let mut files = vec![(DB, serde_json::to_string_pretty(&db)?)];
     if let Some(o) = options {
         files.push((OPTIONS, serde_json::to_string_pretty(o)?));
     }
@@ -551,6 +569,19 @@ mod live {
         for k in ["nozzle_temperature", "pressure_advance", "textured_plate_temp", "filament_flow_ratio"] {
             println!("{k}: built {} / on printer {}", e["kvParam"][k], on_printer["kvParam"][k]);
         }
+    }
+
+    #[test]
+    fn version_goes_up_by_one() {
+        let mut db = json!({"result": {"list": [], "version": "1796045501"}});
+        bump_version(&mut db);
+        assert_eq!(db["result"]["version"], json!("1796045502"));
+        let mut db = json!({"result": {"list": [], "version": 7}});
+        bump_version(&mut db);
+        assert_eq!(db["result"]["version"], json!(8));
+        let mut db = json!({"result": {"list": []}});
+        bump_version(&mut db);
+        assert!(db["result"].get("version").is_none());
     }
 
     #[test]
