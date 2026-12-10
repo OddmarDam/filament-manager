@@ -207,6 +207,15 @@ pub fn printer_entries<'a>(snap: &'a PrinterSnapshot, r: &Row) -> Vec<&'a Printe
     r.printer.iter().map(|&i| &snap.materials[i]).collect()
 }
 
+/// Other filaments on the printer with the same tag ID as `m` (by name, sorted, once each).
+/// An RFID tag holds only this ID, so on a tag these look like the same filament.
+pub fn tag_id_twins<'a>(snap: &'a PrinterSnapshot, m: &PrinterMaterial) -> Vec<&'a str> {
+    let mut v: Vec<&str> = snap.materials.iter().filter(|o| o.base_id == m.base_id && o.name != m.name).map(|o| o.name.as_str()).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +302,13 @@ mod tests {
     fn nozzle_from_name() {
         assert_eq!(nozzle_of("Anycubic PLA Basic @Creality K2 Pro 0.6 nozzle").as_deref(), Some("0.6"));
         assert_eq!(nozzle_of("Elegoo PLA"), None);
+    }
+
+    #[test]
+    fn tag_id_twins_lists_other_names_once() {
+        let m = |id: &str, name: &str| PrinterMaterial { base_id: id.into(), name: name.into(), ..crate::printer::parse_materials(&fx("printer/retMaterials.json"))[0].clone() };
+        let snap = PrinterSnapshot { materials: vec![m("00001", "Generic PLA"), m("00001", "My PLA"), m("00001", "My PLA"), m("00001", "Generic PLA"), m("95001", "Own PLA")], ..Default::default() };
+        assert_eq!(tag_id_twins(&snap, &snap.materials[0]), vec!["My PLA"]);
+        assert!(tag_id_twins(&snap, &snap.materials[4]).is_empty());
     }
 }

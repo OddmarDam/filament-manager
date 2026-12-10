@@ -970,15 +970,26 @@ impl App {
                     }
                 }
             }
+            let mut twins_shown = Vec::new();
             for m in model::printer_entries(snap, r) {
                 ui.small(format!(
-                    "{} · base {} · PA {} · {} °C · {}",
+                    "{} · tag ID {} · PA {} · {} °C · {}",
                     m.name,
                     m.base_id,
                     m.pressure_advance.as_deref().unwrap_or("?"),
                     m.nozzle_temp.as_deref().unwrap_or("?"),
                     m.user_material.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("")
-                ));
+                ))
+                .on_hover_text("The ID an RFID tag stores for this filament (for tag apps such as SpoolID)");
+                if twins_shown.contains(&m.base_id) {
+                    continue;
+                }
+                let twins = model::tag_id_twins(snap, m);
+                if !twins.is_empty() {
+                    twins_shown.push(m.base_id.clone());
+                    ui.small(egui::RichText::new(format!("⚠ Same tag ID as {}: on an RFID tag they look the same.", twins.join(", "))).color(ui.visuals().warn_fg_color))
+                        .on_hover_text("A tag holds only the ID. Turn on \"Own brands on the printer\" in Settings and send the filament again to give it its own ID.");
+                }
             }
             for l in &r.slots {
                 if let Some(s) = model::slot_of(snap, l) {
