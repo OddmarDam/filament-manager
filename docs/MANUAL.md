@@ -180,5 +180,6 @@ the backup folder is on your computer. To undo a change, copy the files from its
 | "printer holds 2 copies" | **Remove duplicates…** in the top bar, or **Keep one copy** on the filament. |
 | "looks like an accidental copy" | A `- Copy(1)` preset, usually made by mistake in the slicer. Delete it or rename it. |
 | A slot shows an old name | Set the slot again with **Edit** in the CFS panel. |
+| "⚠ N filaments gone from the printer…" in the top bar | A firmware update replaced the printer's list and brands with the factory ones. Click it and choose **Put them back**: they come back under their own brands and old ids, so loose CFS slots bind again. **Forget them** if you removed them on purpose. |
 
 Found a bug? Open an issue on [GitHub](https://github.com/OddmarDam/filament-manager/issues).

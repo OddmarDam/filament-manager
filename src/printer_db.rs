@@ -112,6 +112,11 @@ pub fn brand_of(eff: &Json) -> String {
     first_str(eff.get("filament_vendor")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Generic".into())
 }
 
+/// Whether a printer material id is one of ours (own brand), not Creality's.
+pub fn is_own_id(id: &str) -> bool {
+    id.parse::<u32>().is_ok_and(|n| n >= FIRST_OWN_ID)
+}
+
 /// Id for an entry with its own brand: the one it already has, else the next free one from
 /// `FIRST_OWN_ID`. Generic entries share their Generic parent's id instead.
 fn own_id(db: &Value, name: &str) -> String {
@@ -358,8 +363,11 @@ pub fn add_filament_replacing(host: &str, store: &CpStore, preset_name: &str, di
         }
         None => {}
     }
+    let new_id = entry.pointer("/base/id").and_then(Value::as_str).filter(|id| is_own_id(id)).map(String::from);
     let replaced = upsert(&mut db, entry);
     let bdir = write(host, &db, options.as_ref())?;
+    crate::printer_record::removed(host, &replaces);
+    crate::printer_record::added(host, crate::printer_record::Added { preset: preset_name.into(), name: display_name.into(), id: new_id });
     // Services take ~20-60 s to come back.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
@@ -424,6 +432,7 @@ pub fn clean_list(host: &str, remove: &[String], dedupe: &[String]) -> Result<St
     let mut options = read_options(host)?;
     let options_changed = options.as_mut().is_some_and(|o| remove.iter().fold(false, |c, n| options_remove(o, n) || c));
     let bdir = write(host, &db, if options_changed { options.as_ref() } else { None })?;
+    crate::printer_record::removed(host, remove);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -457,6 +466,7 @@ pub fn remove_filament(host: &str, name: &str) -> Result<String> {
     let mut options = read_options(host)?;
     let options_changed = options.as_mut().is_some_and(|o| options_remove(o, name));
     let bdir = write(host, &db, if options_changed { options.as_ref() } else { None })?;
+    crate::printer_record::removed(host, &[name.to_string()]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -467,6 +477,70 @@ pub fn remove_filament(host: &str, name: &str) -> Result<String> {
         }
         if std::time::Instant::now() > deadline {
             return Err(anyhow!("wrote the list, but \"{name}\" still shows after 2 minutes; backup in {}", bdir.display()));
+        }
+    }
+}
+
+/// Put back filaments this app added that the printer's list lost (a firmware update resets it
+/// to the factory copy): one write, one touchscreen restart. Each comes back under its own brand
+/// with its old id where it had one, so slots bound to it work again. Filaments whose preset is
+/// gone are skipped and named in the reply.
+pub fn restore(host: &str, store: &CpStore, items: &[crate::printer_record::Added]) -> Result<String> {
+    let mut db = read(host)?;
+    let mut options = if custom_brands() { read_options(host)? } else { None };
+    // Those with a recorded id first, so a new id handed out to another never takes theirs.
+    let mut items: Vec<_> = items.to_vec();
+    items.sort_by_key(|a| a.id.is_none());
+    let (mut done, mut skipped) = (Vec::new(), Vec::new());
+    for a in &items {
+        let Some(p) = store.find(&a.preset) else {
+            skipped.push(format!("{} (its preset \"{}\" is gone)", a.name, a.preset));
+            continue;
+        };
+        let color = first_str(store.resolve(p).get("default_filament_colour")).filter(|c| c.len() == 7).unwrap_or_else(|| "#000000".into());
+        let mut entry = entry_from_preset(store, &a.preset, &a.name, &color, &db)?;
+        let brand = entry.pointer("/base/brand").and_then(Value::as_str).unwrap_or("Generic").to_string();
+        let mtype = entry.pointer("/base/meterialType").and_then(Value::as_str).unwrap_or_default().to_string();
+        if brand != "Generic" {
+            let taken = |id: &str| list(&db).iter().any(|m| m.pointer("/base/id").and_then(Value::as_str) == Some(id) && m.pointer("/base/name").and_then(Value::as_str) != Some(a.name.as_str()));
+            if let Some(id) = a.id.as_deref().filter(|id| is_own_id(id) && !taken(id)) {
+                entry["base"]["id"] = json!(id);
+            }
+        }
+        match options.as_mut() {
+            Some(o) => {
+                options_remove(o, &a.name);
+                options_add(o, &brand, &mtype, &a.name);
+            }
+            None if brand != "Generic" => {
+                skipped.push(format!("{} (this printer has no {OPTIONS} for the brand {brand})", a.name));
+                continue;
+            }
+            None => {}
+        }
+        let id = entry.pointer("/base/id").and_then(Value::as_str).filter(|id| is_own_id(id)).map(String::from);
+        upsert(&mut db, entry);
+        done.push(crate::printer_record::Added { preset: a.preset.clone(), name: a.name.clone(), id });
+    }
+    if done.is_empty() {
+        return Err(anyhow!("nothing to put back: {}", skipped.join("; ")));
+    }
+    let bdir = write(host, &db, options.as_ref())?;
+    for a in &done {
+        crate::printer_record::added(host, a.clone());
+    }
+    let names = done.iter().map(|a| format!("\"{}\"", a.name)).collect::<Vec<_>>().join(", ");
+    let skipped = if skipped.is_empty() { String::new() } else { format!(" Not put back: {}.", skipped.join("; ")) };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if let Ok(snap) = crate::printer::fetch(host) {
+            if done.iter().all(|a| snap.materials.iter().any(|m| m.name == a.name)) {
+                return Ok(format!("Put back {names} on the printer ({} materials).{skipped} Old list backed up in {}", snap.materials.len(), bdir.display()));
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(anyhow!("wrote the list, but the printer didn't show {names} within 2 minutes;{skipped} backup in {}", bdir.display()));
         }
     }
 }
@@ -594,6 +668,35 @@ mod live {
         assert_eq!(db["result"]["count"], 2);
         assert_eq!(db["result"]["list"], json!([e("Generic PLA", ""), e("Stone PLA", "a-3")]));
         assert_eq!(prune(&mut db, &[], &["Stone PLA".into()]), 0);
+    }
+
+    #[test]
+    #[ignore = "needs FM_SIMULATE_RESET=<copy of a simulation folder with the factory list>; changes it"]
+    fn simulated_restore_after_reset() {
+        use crate::printer_record::{Added, added, missing};
+        let dir = std::env::var("FM_SIMULATE_RESET").unwrap();
+        unsafe { std::env::set_var("FM_SIMULATE", &dir) };
+        let store = CpStore::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
+        // What was on the printer before its firmware update reset the list.
+        added("sim", Added { preset: "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle".into(), name: "Anycubic PLA Basic".into(), id: Some("95001".into()) });
+        added("sim", Added { preset: "Elegoo PLA".into(), name: "Elegoo PLA".into(), id: Some("95002".into()) });
+        added("sim", Added { preset: "Gone PETG".into(), name: "Gone PETG".into(), id: Some("95003".into()) });
+        let snap = crate::printer::fetch("sim").unwrap();
+        let gone = missing("sim", &snap);
+        assert_eq!(gone.len(), 3, "factory list has none of them");
+        let msg = restore("sim", &store, &gone).unwrap();
+        println!("{msg}");
+        assert!(msg.contains("Gone PETG"), "the one without a preset is named as skipped");
+        let db = read("sim").unwrap();
+        let id_of = |n: &str| list(&db).iter().find(|m| m.pointer("/base/name") == Some(&json!(n))).and_then(|m| m.pointer("/base/id")).cloned();
+        assert_eq!(id_of("Anycubic PLA Basic"), Some(json!("95001")), "old id back, so bound slots work again");
+        assert_eq!(id_of("Elegoo PLA"), Some(json!("95002")));
+        let opt = read_options("sim").unwrap().unwrap();
+        assert_eq!(opt["Anycubic"]["PLA"], "Anycubic PLA Basic");
+        assert_eq!(opt["ELEGOO"]["PLA"], "Elegoo PLA");
+        // Only the one without a preset is still missing.
+        let left = missing("sim", &crate::printer::fetch("sim").unwrap());
+        assert_eq!(left.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Gone PETG"]);
     }
 
     #[test]

@@ -116,6 +116,8 @@ pub enum Job {
     CleanPrinter { remove: Vec<String>, dedupe: Vec<String> },
     /// Settle a filament changed both here and on another computer.
     Resolve { rel: String, keep_here: bool },
+    /// Put back filaments this app added that the printer's list lost (firmware update).
+    Restore(Vec<crate::printer_record::Added>),
 }
 
 /// State of the slot editor window.
@@ -494,6 +496,63 @@ impl eframe::App for App {
                                     ui.horizontal(|ui| {
                                         if gated(ui, &[busy, printing], egui::Button::new("Remove duplicates")).clicked() {
                                             top_job = Some(Job::CleanPrinter { remove: vec![], dedupe: dups.clone() });
+                                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                        }
+                                    });
+                                });
+                                if !open {
+                                    ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                }
+                            }
+                        }
+                        // Filaments this app put on the printer that its list lost: a firmware update
+                        // resets the list to the factory one.
+                        let store = &d.store;
+                        crate::printer_record::seed(&self.host, p, |name| {
+                            store.user.iter().find(|u| u.name == name || slot_edit::display_name(&u.name) == name).map(|u| u.name.clone())
+                        });
+                        let gone = crate::printer_record::missing(&self.host, p);
+                        if !gone.is_empty() {
+                            let confirm_id = egui::Id::NULL.with("confirm-restore");
+                            let busy = (self.job_rx.is_some(), BUSY);
+                            let printing = (crate::printer::is_busy(p.print_state.as_deref()), PRINTING);
+                            let label = format!("⚠ {} filament{} gone from the printer…", gone.len(), if gone.len() == 1 { "" } else { "s" });
+                            if ui
+                                .add(egui::Button::new(RichText::new(label).color(sev_color(Severity::Stale))))
+                                .on_hover_text("Filaments this app put on the printer's list are no longer there. A firmware update resets the list to the factory one.")
+                                .clicked()
+                            {
+                                ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
+                            }
+                            if ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
+                                let mut open = true;
+                                egui::Window::new("Filaments gone from the printer").collapsible(false).open(&mut open).show(ui.ctx(), |ui| {
+                                    ui.label(format!(
+                                        "Filament Manager put these {} filaments on the printer's list, and they are no longer there:",
+                                        gone.len()
+                                    ));
+                                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                                        for a in &gone {
+                                            let note = if store.find(&a.preset).is_some() { String::new() } else { format!(" (preset \"{}\" is gone: can't put it back)", a.preset) };
+                                            ui.small(format!("{}{note}", a.name));
+                                        }
+                                    });
+                                    ui.label(
+                                        "A firmware update replaces the printer's list and the touchscreen's brands with the factory ones, \
+                                         so CFS slots set to these filaments come loose.",
+                                    );
+                                    ui.small("Put back: one write, under their own brands and old ids, so loose slots bind again. The list is backed up first; the touchscreen restarts once (about 30 s).");
+                                    ui.small("Forget: you took them off on purpose; stop asking about them.");
+                                    ui.horizontal(|ui| {
+                                        if gated(ui, &[busy, printing], egui::Button::new("Put them back")).clicked() {
+                                            top_job = Some(Job::Restore(gone.clone()));
+                                            ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
+                                        }
+                                        if ui.button("Forget them").clicked() {
+                                            crate::printer_record::removed(&self.host, &gone.iter().map(|a| a.name.clone()).collect::<Vec<_>>());
                                             ui.ctx().data_mut(|m| m.insert_temp(confirm_id, false));
                                         }
                                         if ui.button("Cancel").clicked() {
@@ -1365,6 +1424,7 @@ impl App {
                         Ok(format!("Deleted cloud preset {id}."))
                     }
                     Job::CleanPrinter { remove, dedupe } => crate::printer_db::clean_list(&host, &remove, &dedupe),
+                    Job::Restore(items) => crate::printer_db::restore(&host, &store, &items),
                     Job::Resolve { rel, keep_here } => crate::preset_sync::resolve(&store, &rel, keep_here),
                     Job::Copy(name) => {
                         let to = slicer.other().load()?;

@@ -47,6 +47,9 @@ all fits together.
   the same spool for auto-refill. The way to add brands comes from
   [k2-custom-filament-brands](https://github.com/biycash/k2-custom-filament-brands). To add them as Generic
   instead, untick "Own brands on the printer" in **Settings**.
+  A firmware update resets the printer's list to the factory one. The app remembers what it put there,
+  and when those filaments are gone it offers to put them back in one go, with their old ids, so CFS slots
+  set to them work again (`filament-manager restore` does the same from a terminal).
 - **Print status**: the CFS panel shows what the printer is doing: progress, layer, time left and
   temperatures.
 - **Spools**: an inventory of your spools, grams left by weighing, and "To slot" to load one into the CFS.

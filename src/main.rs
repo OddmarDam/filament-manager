@@ -6,6 +6,7 @@ mod app;
 mod backup;
 mod new_filament;
 mod printer_db;
+mod printer_record;
 mod wizard;
 mod import;
 mod calibrate;
@@ -37,6 +38,8 @@ mod watch;
 ///   filament-manager delete "<preset>" [--printer] delete the slicer preset (backup first)
 ///   filament-manager set    "<preset>" key=value… set single values in a user preset
 ///   filament-manager update                        install the latest release, if newer
+///   filament-manager missing                       list filaments this app added that the printer lost
+///   filament-manager restore                       put those back (after a firmware update)
 /// They work on the slicer chosen in the app; add --orca or --creality to pick one.
 fn cli(args: &[String]) -> anyhow::Result<()> {
     if args[0] == "update" {
@@ -66,6 +69,22 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
     let args: Vec<String> = args.iter().filter(|a| *a != "--orca" && *a != "--creality").cloned().collect();
     let args = &args[..];
     let store = slicer.load()?;
+    if args[0] == "missing" || args[0] == "restore" {
+        // Filaments this app put on the printer that its list lost (a firmware update resets it).
+        let snap = printer::fetch(&host)?;
+        printer_record::seed(&host, &snap, |n| store.user.iter().find(|u| u.name == n || slot_edit::display_name(&u.name) == n).map(|u| u.name.clone()));
+        let gone = printer_record::missing(&host, &snap);
+        if gone.is_empty() {
+            println!("Nothing missing: every filament this app put on the printer is still on its list.");
+        } else if args[0] == "missing" {
+            for a in &gone {
+                println!("{} (preset \"{}\")", a.name, a.preset);
+            }
+        } else {
+            println!("{}", printer_db::restore(&host, &store, &gone)?);
+        }
+        return Ok(());
+    }
     let name = args.get(1).ok_or_else(|| anyhow::anyhow!("missing preset name"))?;
     match args[0].as_str() {
         "push" => {
