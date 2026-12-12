@@ -1142,6 +1142,10 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let printing = crate::printer::is_busy(d.printer.as_ref().and_then(|p| p.print_state.as_deref()));
+        // During a print the printer takes changes to every slot but the one feeding the print.
+        let active = d.printer.as_ref().and_then(|p| p.slots.iter().find(|s| s.selected && s.loaded)).cloned();
+        let auto_refill_off = d.printer.as_ref().and_then(|p| p.auto_refill) == Some(false);
+        let feeding = printing && active.as_ref().is_some_and(|a| a.box_id == ed.slot.box_id && a.slot == ed.slot.slot);
         let mut open = true;
         let mut cancel = false;
         let mut send: Option<SlotWrite> = None;
@@ -1249,8 +1253,53 @@ impl App {
                 if let Some(e) = &ed.error {
                     ui.colored_label(sev_color(Severity::Stale), e);
                 }
-                if printing {
-                    ui.colored_label(sev_color(Severity::Warn), "The printer is printing; slots can't be changed now.");
+                if feeding {
+                    ui.colored_label(sev_color(Severity::Warn), format!("Slot {} is feeding the print, so it can't be changed until the print ends.", ed.slot.label()));
+                } else if printing {
+                    match &active {
+                        Some(a) => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("Printing from {} ({}).", a.label(), a.name));
+                                swatch(ui, hex_color(&a.color));
+                                ui.label("This slot can be changed now.");
+                            });
+                            let spare = match &ed.draft {
+                                Some(w) => printer::same_refill_group(&w.rfid, &w.color, a),
+                                None => printer::same_refill_group(&ed.slot.rfid, &ed.slot.color, a),
+                            };
+                            if spare {
+                                ui.colored_label(Color32::from_rgb(0x4c, 0xa8, 0x6a), format!("✓ Same filament and colour as {}: auto-refill switches to this slot when {} runs out.", a.label(), a.label()));
+                            } else {
+                                ui.small(format!("To make this slot the spare for {}, give it the same filament and colour; auto-refill then switches to it when {} runs out.", a.label(), a.label()));
+                                if ui.button(format!("Same as {}", a.label())).on_hover_text(format!("{} · {}", a.name, a.color)).clicked() {
+                                    let c = parse_hex(&a.color).unwrap_or([0, 0, 0]);
+                                    ed.color = c;
+                                    ed.hex = to_hex(c);
+                                    ed.preset = None;
+                                    ed.binding = None;
+                                    ed.error = None;
+                                    ed.draft = Some(SlotWrite {
+                                        box_id: ed.slot.box_id,
+                                        slot: ed.slot.slot,
+                                        rfid: a.rfid.clone(),
+                                        material_type: a.material_type.clone(),
+                                        vendor: a.vendor.clone(),
+                                        name: a.name.clone(),
+                                        color: a.color.clone(),
+                                        min_temp: a.min_temp,
+                                        max_temp: a.max_temp,
+                                        pressure: if a.pressure > 0.0 { a.pressure } else { 0.04 },
+                                    });
+                                }
+                            }
+                            if auto_refill_off {
+                                ui.colored_label(sev_color(Severity::Warn), "Auto-refill is off on the printer, so it won't switch slots by itself.");
+                            }
+                        }
+                        None => {
+                            ui.small("The printer is printing. Slots that aren't feeding the print can be changed.");
+                        }
+                    }
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -1259,7 +1308,7 @@ impl App {
                         Some(Err(e)) => Some(format!("{e:#}")),
                         Some(Ok(())) => None,
                     };
-                    let blocked = [(writing, "Writing…"), (printing, PRINTING), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+                    let blocked = [(writing, "Writing…"), (feeding, "This slot is feeding the print."), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
                     if gated(ui, &blocked, egui::Button::new("Write to slot")).clicked() {
                         send = ed.draft.clone();
                     }

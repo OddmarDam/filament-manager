@@ -59,6 +59,11 @@ pub struct Slot {
     /// The external spool holder, not a CFS slot.
     #[serde(default)]
     pub external: bool,
+    /// The slot the printer feeds from (or fed from last). During a print, this one is in use.
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub pressure: f64,
 }
 
 impl Slot {
@@ -278,6 +283,8 @@ fn slot_from(box_id: i64, m: &Value, external: bool) -> Slot {
         percent: m.get("percent").and_then(Value::as_i64).unwrap_or(0),
         loaded: m.get("state").and_then(Value::as_i64) == Some(1),
         external,
+        selected: m.get("selected").and_then(Value::as_i64) == Some(1),
+        pressure: f(m, "pressure"),
     }
 }
 
@@ -473,11 +480,9 @@ const BUSY: &[&str] = &["printing", "paused"];
 pub fn write_slot(host: &str, w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
     w.validate()?;
     let state = print_state(host)?;
-    if BUSY.contains(&state.as_str()) {
-        return Err(anyhow!("printer is {state}; not changing slots during a print"));
-    }
+    let busy = BUSY.contains(&state.as_str()).then_some(state.as_str());
     if crate::sim::dir().is_some() {
-        return sim_write_slot(w);
+        return sim_write_slot(w, busy);
     }
     let mut ws = connect(host)?;
     let before = request(&mut ws, &[("boxsInfo", "boxsInfo")], Duration::from_secs(5))?
@@ -486,11 +491,7 @@ pub fn write_slot(host: &str, w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
         .map(|(_, v)| parse_boxes(&v).0)
         .unwrap_or_default();
     let before_slot = before.iter().find(|s| s.box_id == w.box_id && s.slot == w.slot).cloned();
-    match &before_slot {
-        Some(s) if !s.loaded => return Err(anyhow!("slot {} has no filament loaded; the CFS only accepts settings for a loaded slot", w.label())),
-        None => return Err(anyhow!("slot {} not found", w.label())),
-        _ => {}
-    }
+    check_writable(before_slot.as_ref(), w, busy)?;
     ws.send(Message::text(w.message().to_string()))?;
     std::thread::sleep(Duration::from_millis(800));
     let after = request(&mut ws, &[("boxsInfo", "boxsInfo")], Duration::from_secs(5))?
@@ -509,16 +510,30 @@ pub fn write_slot(host: &str, w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
     Ok((before_slot, slot))
 }
 
+/// Whether the slot may be written. `busy` is the print state while printing or paused: then only
+/// the slot the print feeds from is refused. The printer itself takes changes to the other slots
+/// during a print (its touchscreen does not offer it), which is how a spare is added mid-print.
+fn check_writable(before: Option<&Slot>, w: &SlotWrite, busy: Option<&str>) -> Result<()> {
+    match before {
+        None => Err(anyhow!("slot {} not found", w.label())),
+        Some(s) if !s.loaded => Err(anyhow!("slot {} has no filament loaded; the CFS only accepts settings for a loaded slot", w.label())),
+        Some(s) if s.selected && busy.is_some() => Err(anyhow!("printer is {}; slot {} is feeding the print, so it can't be changed until the print ends", busy.unwrap_or_default(), w.label())),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `s` would be a refill partner for `active`: the printer groups slots by material id and
+/// exact colour.
+pub fn same_refill_group(s_rfid: &str, s_color: &str, active: &Slot) -> bool {
+    !active.rfid.is_empty() && s_rfid == active.rfid && normalize_color(s_color).eq_ignore_ascii_case(&active.color)
+}
+
 /// Simulated slot write: changes the slot in the simulation's `boxsInfo.json` the way the printer
 /// stores it (colour as `#0rrggbb`).
-fn sim_write_slot(w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
+fn sim_write_slot(w: &SlotWrite, busy: Option<&str>) -> Result<(Option<Slot>, Slot)> {
     let mut info = crate::sim::read_json("boxsInfo.json")?;
     let before = parse_boxes(&info).0.into_iter().find(|s| s.box_id == w.box_id && s.slot == w.slot);
-    match &before {
-        Some(s) if !s.loaded => return Err(anyhow!("slot {} has no filament loaded; the CFS only accepts settings for a loaded slot", w.label())),
-        None => return Err(anyhow!("slot {} not found", w.label())),
-        _ => {}
-    }
+    check_writable(before.as_ref(), w, busy)?;
     let msg = w.message();
     let m = &msg["params"]["modifyMaterial"];
     let boxes = info.pointer_mut("/boxsInfo/materialBoxs").and_then(Value::as_array_mut).ok_or_else(|| anyhow!("boxsInfo.json has no materialBoxs"))?;
@@ -538,6 +553,25 @@ fn sim_write_slot(w: &SlotWrite) -> Result<(Option<Slot>, Slot)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn during_a_print_only_the_feeding_slot_is_refused() {
+        let info: Value = serde_json::from_str(r##"{"boxsInfo":{"materialBoxs":[{"id":1,"type":0,"materials":[
+            {"id":2,"vendor":"Generic","type":"PLA","name":"PrimaValue PLA+","rfid":"00001","color":"#0000000","minTemp":190,"maxTemp":240,"pressure":0.04,"state":1,"selected":0},
+            {"id":3,"vendor":"Anycubic","type":"PLA","name":"Anycubic PLA Basic","rfid":"95001","color":"#0000000","minTemp":190,"maxTemp":230,"pressure":0.04,"state":1,"selected":1}]}]}}"##).unwrap();
+        let slots = parse_boxes(&info).0;
+        let (c, d) = (&slots[0], &slots[1]);
+        assert!(d.selected && !c.selected);
+        assert_eq!(d.pressure, 0.04);
+        let w = |slot| SlotWrite { box_id: 1, slot, rfid: "95001".into(), material_type: "PLA".into(), vendor: "Anycubic".into(), name: "Anycubic PLA Basic".into(), color: "#000000".into(), min_temp: 190.0, max_temp: 230.0, pressure: 0.04 };
+        assert!(check_writable(Some(c), &w(2), Some("printing")).is_ok());
+        assert!(check_writable(Some(d), &w(3), Some("printing")).is_err());
+        assert!(check_writable(Some(d), &w(3), None).is_ok());
+        assert!(same_refill_group("95001", "#000000", d));
+        assert!(!same_refill_group("00001", "#000000", d));
+        assert!(!same_refill_group("95001", "#111111", d));
+    }
+
     fn load(name: &str) -> Value {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/printer").join(name);
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
