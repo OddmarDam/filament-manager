@@ -96,7 +96,18 @@ Third-party spools have no RFID tag, so the CFS doesn't know what's in them.
 2. Pick the preset. Name, colour, temperatures and pressure advance are filled in from it.
 3. Adjust the colour if needed and click **Write to slot**.
 
-Slots can't be changed while the printer is printing.
+### Adding a spare during a print
+
+The printer's touchscreen won't change slots during a print, but the app can change every slot
+except the one the print is feeding from. That's how you add a spare when a spool is running low:
+
+1. Put the new spool in a free slot.
+2. Click **Edit** on that slot. The window says which slot the print is using.
+3. Click **Same as 1D** (the slot in use) and **Write to slot**. The green line confirms it's the
+   spare.
+
+When the spool in use runs out, the printer pauses for about two minutes, loads the spare and
+carries on by itself. Auto-refill must be on (the CFS panel shows it).
 
 **Tip:** the CFS refills an empty slot from another slot with the same material and colour. Two
 black PLAs from different brands count as the same unless they are on the printer's list under their

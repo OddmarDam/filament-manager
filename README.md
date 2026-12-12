@@ -29,6 +29,8 @@ all fits together.
   the printer.
 - **Rename** a filament: its spools, calibration log, cloud copy and printer entry follow the new name.
 - **CFS slots**: set a slot's name, colour, temperatures and pressure advance from one of your presets.
+  During a print you can set the other slots too (the touchscreen won't), so a spare spool can take over
+  when the one in use runs out.
 - **New filament** from [SpoolmanDB](https://github.com/Donkie/SpoolmanDB), from scratch, or from an
   OrcaSlicer / Bambu / Creality profile file. Creates a Creality Print preset that inherits from the
   matching Creality preset for your printer, and can add it to the printer's list.
