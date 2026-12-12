@@ -1258,11 +1258,7 @@ impl App {
                 } else if printing {
                     match &active {
                         Some(a) => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("Printing from {} ({}).", a.label(), a.name));
-                                swatch(ui, hex_color(&a.color));
-                                ui.label("This slot can be changed now.");
-                            });
+                            ui.label(format!("Printing from {} ({}). This slot can be changed now.", a.label(), a.name));
                             let spare = match &ed.draft {
                                 Some(w) => printer::same_refill_group(&w.rfid, &w.color, a),
                                 None => printer::same_refill_group(&ed.slot.rfid, &ed.slot.color, a),
