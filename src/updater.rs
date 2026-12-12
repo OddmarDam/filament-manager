@@ -188,7 +188,35 @@ pub fn cannot_install() -> Option<String> {
     if s.contains("/target/") || s.contains("\\target\\") {
         return Some("This copy is built from source: update with git pull and cargo build.".into());
     }
+    if managed_path(&s) {
+        return Some("This copy was installed by a package manager: update it the same way (for a .deb, download the new one from the release page).".into());
+    }
     None
+}
+
+/// Installed by a package manager (.deb, AUR, Flatpak, Snap): those own the file, and it isn't
+/// writable anyway, so the package manager does the updating.
+fn managed_path(exe: &str) -> bool {
+    ["/usr/", "/app/", "/snap/"].iter().any(|p| exe.starts_with(p))
+}
+
+/// The Windows installer's entry in "Installed apps" (`AppId` in packaging/windows/filament-manager.iss).
+#[cfg(windows)]
+const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1f7fc273-262c-412b-94ca-3ed53628bcc0}_is1";
+
+/// After a self-update of a copy put there by the installer, show the new version in "Installed
+/// apps" (and to winget). Best effort: the program itself is already updated.
+#[cfg(windows)]
+fn note_installed_version(dir: &Path, version: &str) {
+    use std::os::windows::process::CommandExt;
+    if !dir.join("unins000.exe").exists() {
+        return;
+    }
+    let v = version.trim_start_matches('v');
+    let _ = std::process::Command::new("reg")
+        .args(["add", UNINSTALL_KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", v, "/f"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output();
 }
 
 /// Checks an `ssh-keygen -Y sign` signature over `data` against `key` (an OpenSSH public key line).
@@ -230,6 +258,8 @@ pub fn install(u: &Update) -> Result<PathBuf> {
     let swapped = self_replace::self_replace(&tmp).context("replacing the program");
     let _ = std::fs::remove_file(&tmp);
     swapped?;
+    #[cfg(windows)]
+    note_installed_version(dir, &u.version);
     Ok(exe)
 }
 
@@ -440,6 +470,14 @@ mod tests {
             prerelease: false,
             assets: assets.iter().map(|n| Asset { name: n.to_string(), browser_download_url: format!("https://dl/{n}") }).collect(),
         }
+    }
+
+    #[test]
+    fn package_manager_copies_dont_update_themselves() {
+        assert!(managed_path("/usr/bin/filament-manager"));
+        assert!(managed_path("/app/bin/filament-manager"));
+        assert!(!managed_path("/home/me/.local/opt/filament-manager/filament-manager"));
+        assert!(!managed_path("C:\\Users\\me\\AppData\\Local\\Programs\\Filament Manager\\filament-manager.exe"));
     }
 
     #[test]

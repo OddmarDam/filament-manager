@@ -1,0 +1,30 @@
+# Maintainer: Oddmar Dam <4441007+OddmarDam@users.noreply.github.com>
+# AUR package "filament-manager-bin": the signed release build from GitHub, unpacked into /usr.
+# After a release: set pkgver, put the .tar.gz's sha256 (from its .sha256 file) in sha256sums,
+# run `makepkg --printsrcinfo > .SRCINFO`, commit both and push to the AUR repo.
+pkgname=filament-manager-bin
+pkgver=0.2.4
+pkgrel=1
+pkgdesc="Manage Creality Print filament presets, the K2 printer material list and CFS slots"
+arch=('x86_64')
+url="https://github.com/OddmarDam/filament-manager"
+license=('MIT' 'Apache-2.0')
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'libglvnd' 'openssh' 'hicolor-icon-theme')
+provides=('filament-manager')
+conflicts=('filament-manager')
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/filament-manager-v$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "filament-manager-v$pkgver-linux-x86_64"
+    install -Dm755 filament-manager "$pkgdir/usr/bin/filament-manager"
+    install -Dm644 assets/filament-manager.desktop "$pkgdir/usr/share/applications/filament-manager.desktop"
+    install -Dm644 assets/filament-manager.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/filament-manager.svg"
+    for s in 32 48 64 128 256; do
+        install -Dm644 "assets/icon-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/filament-manager.png"
+    done
+    install -Dm644 README.md "$pkgdir/usr/share/doc/filament-manager/README.md"
+    install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+    install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

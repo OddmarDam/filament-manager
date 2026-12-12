@@ -129,6 +129,13 @@ Built on Ubuntu 22.04, so it runs on most current x86-64 distributions (Ubuntu, 
 Arch, ...). It is one program with no other dependencies; the printer list and Tidy also need the `ssh`
 client, which almost every distribution has.
 
+**Ubuntu, Debian, Mint:** each release has a `.deb`, `filament-manager-<version>-linux-x86_64.deb`.
+Download it and open it, or run `sudo apt install ./filament-manager-*-linux-x86_64.deb`. It adds the menu
+entry too. A copy installed this way doesn't update itself: install the next release's `.deb` the same
+way (the app says when there is one).
+
+**Any distribution**, without installing anything system-wide:
+
 **1. Download** `filament-manager-<version>-linux-x86_64.tar.gz` (and, if you want to check it, the
 `.sha256` file next to it). Any one of these works:
 
@@ -197,8 +204,12 @@ are not touched.
 
 ### Windows (lightly tested)
 
-Each release also has `filament-manager-<version>-windows-x86_64.zip`. Unzip it anywhere and run
-`filament-manager.exe`. Reports in the issues are very welcome, working or not.
+Each release has an installer, `filament-manager-<version>-windows-x86_64-setup.exe`: run it and it adds
+Filament Manager to the Start menu (and, if you tick it, the desktop). It installs for your user only, so
+it doesn't ask for admin rights, and the app keeps updating itself as usual. Uninstall it from
+*Settings → Apps → Installed apps*. If you'd rather not install anything, the same release has
+`filament-manager-<version>-windows-x86_64.zip`: unzip it anywhere and run `filament-manager.exe`.
+Reports in the issues are very welcome, working or not.
 
 Caveats:
 
@@ -214,14 +225,13 @@ Caveats:
   than Linux, so a write can fail while the slicer has a file open. The slicer can also overwrite changes
   when it exits.
 - **SmartScreen and antivirus warnings.** The `.exe` isn't code-signed, so Windows will say "Windows
-  protected your PC": choose *More info → Run anyway*. Check the zip against its `.sha256` file
-  (`Get-FileHash <zip>`) if you want to be sure it's the one from the release.
+  protected your PC": choose *More info → Run anyway*. Check the download against its `.sha256` file
+  (`Get-FileHash <file>`) if you want to be sure it's the one from the release.
 - **SSH (printer list and Tidy) uses Windows' own OpenSSH client.** It's included in Windows 10 (1809 and
   later) and 11 as the optional feature "OpenSSH Client". **Settings → Set up access…** installs the app's own key;
   your own key in `%USERPROFILE%\.ssh` works too. Windows' OpenSSH can't share one connection between
   calls, so each SSH step opens a new one. Intrusion prevention on the network (e.g. UniFi IPS) is then
   more likely to block port 22 for a few minutes during a big Tidy.
-- **No installer or Start menu entry.** `tools/install-desktop.sh` is Linux only; pin the `.exe` yourself.
 - **x86-64 only.** There is no Windows on ARM build.
 - The app's own settings, backups and inventory live in `%APPDATA%\filament-manager\`.
 

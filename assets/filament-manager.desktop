@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Filament Manager
+GenericName=3D printer filament manager
+Comment=Creality Print presets, CFS slots and the K2 filament list in one place
+Exec=filament-manager
+Icon=filament-manager
+Terminal=false
+Categories=Utility;Engineering;
+StartupWMClass=filament-manager

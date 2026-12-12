@@ -47,11 +47,25 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE "$NAME/"
           tar czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+      # The .deb is built on every push, so a broken package shows up before a release.
+      - name: Debian package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+          TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in v*) ;; *) TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ;; esac
+          DEB="filament-manager-${TAG}-linux-x86_64.deb"
+          mv target/debian/*.deb "$DEB"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB"
+          sha256sum "$DEB" > "$DEB.sha256"
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: linux
-          path: filament-manager-*.tar.gz*
+          path: |
+            filament-manager-*.tar.gz*
+            filament-manager-*.deb*
 
   windows:
     # Untested by the author, who has no Windows machine: CI is the only check.
@@ -75,11 +89,27 @@ jobs:
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "$name.zip.sha256"
+      # The installer is built on every push, so a broken script shows up before a release.
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME } else { "v$version" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=$version" "/DTag=$tag" "/DSourceDir=$PWD\target\release" packaging\windows\filament-manager.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "filament-manager-$tag-windows-x86_64-setup.exe"
+          Move-Item "dist\$setup" $setup
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $setup" | Out-File -Encoding ascii -NoNewline "$setup.sha256"
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: windows
-          path: filament-manager-*.zip*
+          path: |
+            filament-manager-*.zip*
+            filament-manager-*-setup.exe*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

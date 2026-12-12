@@ -3,7 +3,7 @@
 #
 #   tools/sign-release.sh v0.1.4
 #
-# The key has a passphrase: ssh-keygen asks for it once per package (twice per release). Or load it
+# The key has a passphrase: ssh-keygen asks for it once per package (four times per release). Or load it
 # into the agent first (`ssh-add <key>`) and run with FM_RELEASE_KEY=<key>.pub to be asked once.
 #
 # Run it on the machine that holds the release key, after CI has built the draft release and
@@ -32,11 +32,11 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
-gh release download "$TAG" --repo OddmarDam/filament-manager --pattern '*.tar.gz' --pattern '*.zip' --pattern '*.sha256'
+gh release download "$TAG" --repo OddmarDam/filament-manager --pattern '*.tar.gz' --pattern '*.zip' --pattern '*.deb' --pattern '*.exe' --pattern '*.sha256'
 sha256sum -c ./*.sha256
 
 printf 'release %s\n' "$(cut -d' ' -f1,2 "$PUB")" > allowed_signers
-for f in ./*.tar.gz ./*.zip; do
+for f in ./*.tar.gz ./*.zip ./*.deb ./*.exe; do
     [ -f "$f" ] || continue
     rm -f "$f.sig"
     ssh-keygen -q -Y sign -f "$KEY" -n "$NS" "$f"
