@@ -20,6 +20,7 @@ OUT="$REPO_DIR/packaging/winget/manifests/o/OddmarDam/FilamentManager/$VER"
 mkdir -p "$OUT"
 
 cat > "$OUT/$ID.yaml" <<YAML
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 DefaultLocale: en-US
@@ -28,6 +29,7 @@ ManifestVersion: 1.9.0
 YAML
 
 cat > "$OUT/$ID.installer.yaml" <<YAML
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 InstallerType: inno
@@ -43,6 +45,7 @@ ManifestVersion: 1.9.0
 YAML
 
 cat > "$OUT/$ID.locale.en-US.yaml" <<YAML
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 PackageLocale: en-US
