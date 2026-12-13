@@ -293,13 +293,12 @@ API with the login Creality Print already stored, and only reads.
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org). (Applied for in December 2026. Until it is in place, the
-Windows downloads are not code-signed; every download is signed with the project's own release key,
-which the app's updater checks.)
+The Windows downloads are not code-signed with a Windows certificate, so SmartScreen may warn the first
+time you run them (**More info → Run anyway**). Every download is signed with the project's own release
+key instead, and the app's updater refuses an update whose signature doesn't match.
 
 - **Committers and reviewers:** [Oddmar Dam](https://github.com/OddmarDam)
-- **Approvers** (each signed release is approved by hand): [Oddmar Dam](https://github.com/OddmarDam)
+- **Releases** are signed by hand by [Oddmar Dam](https://github.com/OddmarDam), on a machine that holds the key.
 
 Releases are built from this repository by GitHub Actions ([build.yml](.github/workflows/build.yml)).
 
