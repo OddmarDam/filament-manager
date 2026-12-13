@@ -20,16 +20,16 @@ OUT="$REPO_DIR/packaging/winget/manifests/o/OddmarDam/FilamentManager/$VER"
 mkdir -p "$OUT"
 
 cat > "$OUT/$ID.yaml" <<YAML
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 YAML
 
 cat > "$OUT/$ID.installer.yaml" <<YAML
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 InstallerType: inno
@@ -41,11 +41,11 @@ Installers:
   InstallerUrl: $URL
   InstallerSha256: $SHA
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 YAML
 
 cat > "$OUT/$ID.locale.en-US.yaml" <<YAML
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: $ID
 PackageVersion: $VER
 PackageLocale: en-US
@@ -63,6 +63,6 @@ Tags:
 - filament
 ReleaseNotesUrl: https://github.com/OddmarDam/filament-manager/releases/tag/$TAG
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 YAML
 echo "Wrote $OUT"
