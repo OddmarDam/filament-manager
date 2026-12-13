@@ -121,7 +121,7 @@ supported? Open an issue too: support is possible, but needs someone with that p
 ## Download
 
 Downloads for Linux and Windows are on the [Releases](https://github.com/OddmarDam/filament-manager/releases)
-page. After the first install the app updates itself (**Check for updates…**), so you only do this once.
+page. See the [code signing policy](#code-signing-policy). After the first install the app updates itself (**Check for updates…**), so you only do this once.
 
 ### Linux
 
@@ -290,6 +290,29 @@ filament presets in `presets/creality-print/` and `presets/orcaslicer/`).
 
 Comparing with the Creality cloud is off by default ("Also list my Creality cloud presets" in Settings). It uses Creality's unofficial
 API with the login Creality Print already stored, and only reads.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). (Applied for in December 2026. Until it is in place, the
+Windows downloads are not code-signed; every download is signed with the project's own release key,
+which the app's updater checks.)
+
+- **Committers and reviewers:** [Oddmar Dam](https://github.com/OddmarDam)
+- **Approvers** (each signed release is approved by hand): [Oddmar Dam](https://github.com/OddmarDam)
+
+Releases are built from this repository by GitHub Actions ([build.yml](.github/workflows/build.yml)).
+
+## Privacy
+
+Filament Manager has no accounts, telemetry or analytics, and sends nothing about you or your use of it
+anywhere. It only contacts other systems when you use a feature that needs them:
+
+- **Your printer**, on your local network (CFS slots, the printer's filament list, Tidy).
+- **GitHub**, to check for a new release (at startup unless turned off in the Updates window, or when you
+  click **Check now**) and to download an update you choose to install.
+- **SpoolmanDB** (`donkie.github.io`), to download the open filament database when you use it.
+- **The Creality cloud**, only if you turn on "Also list my Creality cloud presets" in Settings; it only reads.
 
 ## Licence
 
