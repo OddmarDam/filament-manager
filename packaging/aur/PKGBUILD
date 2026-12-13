@@ -3,7 +3,7 @@
 # After a release: set pkgver, put the .tar.gz's sha256 (from its .sha256 file) in sha256sums,
 # run `makepkg --printsrcinfo > .SRCINFO`, commit both and push to the AUR repo.
 pkgname=filament-manager-bin
-pkgver=0.2.4
+pkgver=0.2.5
 pkgrel=1
 pkgdesc="Manage Creality Print filament presets, the K2 printer material list and CFS slots"
 arch=('x86_64')
