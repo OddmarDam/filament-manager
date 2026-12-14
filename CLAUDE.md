@@ -11,6 +11,10 @@
 - Two remotes: `github` (public) and `origin` (the private NAS). The NAS `main` keeps the full private
   history; GitHub's `main` is the local `public` branch. Never push local `main` to GitHub: cherry-pick
   onto `public` and `git push github public:main`.
+- **Always cherry-pick:** every commit made on `main` is cherry-picked onto `public` right after
+  (same noreply author), so the two branches never drift apart. Pushing to GitHub and the NAS still
+  waits for Oddmar's OK (the standing OK is only to push `main`, `public` and tags to the NAS whenever
+  GitHub is pushed). Use the noreply address for every commit on every branch.
 - When cherry-picking onto `public`, the committer comes from the environment, so set
   `GIT_COMMITTER_EMAIL` and `--author` to the noreply address too (`git log -1 --format='%ae %ce'`).
 - On 2026-11-30 the commits after v0.1.1 (v0.1.2 and the `custom-brands` branch) were rewritten because
