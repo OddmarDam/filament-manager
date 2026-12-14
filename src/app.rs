@@ -348,6 +348,43 @@ fn dot(ui: &mut egui::Ui, c: Option<Color32>) {
     ui.painter().circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.5, Color32::from_gray(150)));
 }
 
+/// Chain-link icon, drawn with the painter so it does not depend on a font having the glyph.
+fn chain_icon(ui: &egui::Ui, m: egui::Pos2, c: Color32) {
+    let st = egui::Stroke::new(1.8, c);
+    for dx in [-2.5_f32, 2.5] {
+        ui.painter().rect_stroke(egui::Rect::from_center_size(m + vec2(dx, 0.0), vec2(8.0, 6.0)), 3.0, st, egui::StrokeKind::Middle);
+    }
+}
+
+/// Bracket in the left gutter joining the rows of slots that auto-refill can swap between: a tick
+/// from each slot, a vertical line, and the chain icon in the middle of it.
+fn refill_bracket(ui: &mut egui::Ui, x: f32, rows: &[(f32, String, Vec<usize>)], names: &[String]) {
+    let c = Color32::from_rgb(0x4c, 0xa8, 0x6a);
+    let st = egui::Stroke::new(1.8, c);
+    let bg = ui.visuals().panel_fill;
+    let mut done: Vec<usize> = vec![];
+    for (i, (_, _, group)) in rows.iter().enumerate() {
+        if group.len() < 2 || done.contains(&i) {
+            continue;
+        }
+        done.extend(group.iter().copied());
+        let ys: Vec<f32> = group.iter().map(|&g| rows[g].0).collect();
+        let (top, bot) = (ys.iter().cloned().fold(f32::MAX, f32::min), ys.iter().cloned().fold(f32::MIN, f32::max));
+        let painter = ui.painter();
+        painter.line_segment([egui::pos2(x, top), egui::pos2(x, bot)], st);
+        for y in &ys {
+            painter.line_segment([egui::pos2(x, *y), egui::pos2(x + 9.0, *y)], st);
+            painter.circle_filled(egui::pos2(x + 9.0, *y), 2.2, c);
+        }
+        let mid = egui::pos2(x, (top + bot) / 2.0);
+        painter.rect_filled(egui::Rect::from_center_size(mid, vec2(18.0, 12.0)), 3.0, bg);
+        chain_icon(ui, mid, c);
+        let list = group.iter().map(|&g| names[g].clone()).collect::<Vec<_>>().join(", ");
+        let resp = ui.interact(egui::Rect::from_center_size(mid, vec2(18.0, 14.0)), ui.make_persistent_id(("refill", i)), Sense::hover());
+        resp.on_hover_text(format!("Auto-refill group {list}: the printer switches between these slots when one runs out (same filament and colour)."));
+    }
+}
+
 fn sev_color(s: Severity) -> Color32 {
     match s {
         Severity::Stale => Color32::from_rgb(0xd9, 0x53, 0x4f),
@@ -591,8 +628,20 @@ impl eframe::App for App {
                 ui.weak("CFS not connected");
                 ui.add_space(4.0);
             }
-            for s in snap.slots.iter().chain(snap.external.iter()) {
-                ui.horizontal(|ui| {
+            let gutter_x = ui.min_rect().left() + 7.0;
+            let all: Vec<&Slot> = snap.slots.iter().chain(snap.external.iter()).collect();
+            let names: Vec<String> = all.iter().map(|s| s.label()).collect();
+            let in_group = |s: &Slot| s.loaded && !s.external;
+            let mut rows: Vec<(f32, String, Vec<usize>)> = vec![];
+            egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
+            for (idx, s) in all.iter().enumerate() {
+                let s = *s;
+                let group: Vec<usize> = if in_group(s) {
+                    (0..all.len()).filter(|&j| in_group(all[j]) && (j == idx || printer::same_refill_group(&all[j].rfid, &all[j].color, s))).collect()
+                } else {
+                    vec![]
+                };
+                let row = ui.horizontal(|ui| {
                     ui.monospace(s.label());
                     dot(ui, if s.loaded { hex_color(&s.color) } else { None });
                     let name = if !s.loaded {
@@ -617,6 +666,7 @@ impl eframe::App for App {
                         open_editor = Some(s.clone());
                     }
                 });
+                rows.push((row.response.rect.center().y, s.label(), group));
                 if s.loaded {
                     ui.indent(("slot", s.label()), |ui| {
                         let small = |ui: &mut egui::Ui, t: String| {
@@ -631,6 +681,8 @@ impl eframe::App for App {
                 }
                 ui.add_space(4.0);
             }
+            });
+            refill_bracket(ui, gutter_x, &rows, &names);
             ui.separator();
             if let Some(h) = snap.humidity {
                 ui.label(format!("Humidity {h:.0} %"));
