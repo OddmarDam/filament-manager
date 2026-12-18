@@ -154,6 +154,28 @@ pub fn options_remove(opt: &mut Value, name: &str) -> bool {
     changed
 }
 
+/// The touchscreen's brand → type → names menu, rebuilt from the printer's list. A Creality cloud
+/// download of the list deletes `material_option.json`; without this, own brands couldn't come back.
+pub fn options_from_db(db: &Value) -> Value {
+    let mut o = json!({});
+    for m in list(db) {
+        let get = |k: &str| m.pointer(&format!("/base/{k}")).and_then(Value::as_str).unwrap_or_default();
+        let (brand, mtype, name) = (get("brand"), get("meterialType"), get("name"));
+        if !brand.is_empty() && !mtype.is_empty() && !name.is_empty() {
+            options_add(&mut o, brand, mtype, name);
+        }
+    }
+    o
+}
+
+/// The brand menu to write with own brands on: the printer's, or one rebuilt from its list.
+fn options_for(host: &str, db: &Value) -> Result<Option<Value>> {
+    if !custom_brands() {
+        return Ok(None);
+    }
+    Ok(Some(read_options(host)?.unwrap_or_else(|| options_from_db(db))))
+}
+
 /// List `name` under `brand` → `mtype` (once), creating the brand and type as needed.
 pub fn options_add(opt: &mut Value, brand: &str, mtype: &str, name: &str) {
     let Some(brands) = opt.as_object_mut() else { return };
@@ -346,7 +368,7 @@ pub fn add_filament_replacing(host: &str, store: &CpStore, preset_name: &str, di
     }
     let mtype = entry.pointer("/base/meterialType").and_then(Value::as_str).unwrap_or_default().to_string();
     // Without own brands the touchscreen menu file is left alone, as before.
-    let mut options = if custom_brands() { read_options(host)? } else { None };
+    let mut options = options_for(host, &db)?;
     match options.as_mut() {
         Some(o) => {
             // The name moves if the brand or type changed since it was last added.
@@ -487,7 +509,7 @@ pub fn remove_filament(host: &str, name: &str) -> Result<String> {
 /// gone are skipped and named in the reply.
 pub fn restore(host: &str, store: &CpStore, items: &[crate::printer_record::Added]) -> Result<String> {
     let mut db = read(host)?;
-    let mut options = if custom_brands() { read_options(host)? } else { None };
+    let mut options = options_for(host, &db)?;
     // Those with a recorded id first, so a new id handed out to another never takes theirs.
     let mut items: Vec<_> = items.to_vec();
     items.sort_by_key(|a| a.id.is_none());
@@ -556,6 +578,18 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
         let l = v["retMaterials"].clone();
         json!({"code":0,"msg":"ok","reqId":"x","result":{"list": l, "count": 98, "version":"1"}})
+    }
+
+    #[test]
+    fn brand_menu_rebuilt_from_the_list() {
+        // A cloud download deletes material_option.json; the menu comes back from the list itself.
+        let o = options_from_db(&printer_db());
+        let names = |b: &str, t: &str| option_names(&o[b][t]);
+        assert!(names("Generic", "PLA").contains(&"Generic PLA".to_string()));
+        assert!(names("Creality", "PLA").contains(&"Hyper PLA".to_string()));
+        let mut o = o;
+        options_add(&mut o, "Anycubic", "PLA", "Anycubic PLA Basic");
+        assert_eq!(option_names(&o["Anycubic"]["PLA"]), vec!["Anycubic PLA Basic"]);
     }
 
     #[test]

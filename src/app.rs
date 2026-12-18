@@ -559,7 +559,7 @@ impl eframe::App for App {
                             let label = format!("⚠ {} filament{} gone from the printer…", gone.len(), if gone.len() == 1 { "" } else { "s" });
                             if ui
                                 .add(egui::Button::new(RichText::new(label).color(sev_color(Severity::Stale))))
-                                .on_hover_text("Filaments this app put on the printer's list are no longer there. A firmware update resets the list to the factory one.")
+                                .on_hover_text("Filaments this app put on the printer's list are no longer there. A firmware update, or the printer fetching Creality's list from their cloud, replaces it with the factory one.")
                                 .clicked()
                             {
                                 ui.ctx().data_mut(|m| m.insert_temp(confirm_id, true));
@@ -578,8 +578,8 @@ impl eframe::App for App {
                                         }
                                     });
                                     ui.label(
-                                        "A firmware update replaces the printer's list and the touchscreen's brands with the factory ones, \
-                                         so CFS slots set to these filaments come loose.",
+                                        "A firmware update, or the printer fetching Creality's list from their cloud (it does that when it can reach the internet), \
+                                         replaces the printer's list and the touchscreen's brands with the factory ones, so CFS slots set to these filaments come loose.",
                                     );
                                     ui.small("Put back: one write, under their own brands and old ids, so loose slots bind again. The list is backed up first; the touchscreen restarts once (about 30 s).");
                                     ui.small("Forget: you took them off on purpose; stop asking about them.");
