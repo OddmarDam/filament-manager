@@ -14,6 +14,7 @@ const FIELDS: &[(&str, &str, f64, (f64, f64))] = &[
     ("Bed °C (textured and smooth)", "textured_plate_temp", 1.0, (0.0, 130.0)),
     ("Density g/cm³", "filament_density", 0.01, (0.5, 3.0)),
     ("Price per kg", "filament_cost", 1.0, (0.0, 10000.0)),
+    ("Retraction length mm", "filament_retraction_length", 0.1, (0.0, 10.0)),
 ];
 const BED_KEYS: &[&str] = &["textured_plate_temp", "textured_plate_temp_initial_layer", "hot_plate_temp", "hot_plate_temp_initial_layer"];
 
