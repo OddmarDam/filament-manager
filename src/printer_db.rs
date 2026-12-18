@@ -19,6 +19,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 pub const DB: &str = "/mnt/UDISK/creality/userdata/box/material_database.json";
+/// What the backup step reads back for a file the printer doesn't have.
+const MISSING: &str = "__fm_missing__";
 pub const OPTIONS: &str = "/mnt/UDISK/creality/userdata/box/material_option.json";
 /// First id for entries with their own brand. Creality's ids are five digits up to the 29000s;
 /// k2-custom-filament-brands counts up from 90001, so this stays clear of both.
@@ -320,8 +322,11 @@ pub fn write(host: &str, db: &Value, options: Option<&Value>) -> Result<std::pat
         return Ok(bdir);
     }
     for (path, _) in &files {
-        let current = ssh(host, &format!("cat {path}"), None)?;
-        crate::backup::write_text(&bdir, path.rsplit('/').next().unwrap(), &current)?;
+        // The brand menu may be missing (a Creality cloud download deletes it): nothing to back up.
+        let current = ssh(host, &format!("if [ -f {path} ]; then cat {path}; else echo {MISSING}; fi"), None)?;
+        if current.trim() != MISSING {
+            crate::backup::write_text(&bdir, path.rsplit('/').next().unwrap(), &current)?;
+        }
     }
 
     let mut uploaded = Vec::new();
