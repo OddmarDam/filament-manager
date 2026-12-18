@@ -69,7 +69,7 @@ impl Tidy {
             let mut recheck = false;
             ui.horizontal(|ui| {
                 ui.label("Print files older than");
-                recheck |= ui.add_enabled(!self.all, egui::DragValue::new(&mut self.days).range(1..=3650).suffix(" days")).changed();
+                recheck |= ui.add_enabled(!self.all, crate::ui_util::dv(&mut self.days).range(1..=3650).suffix(" days")).changed();
                 recheck |= ui.checkbox(&mut self.all, "or all of them").changed();
             });
             if recheck && self.plan_rx.is_none() {
@@ -323,9 +323,9 @@ impl Spools {
             ui.end_row();
             ui.label("Filament / empty spool");
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.a.net_g).range(50.0..=10000.0).suffix(" g"));
+                ui.add(crate::ui_util::dv(&mut self.a.net_g).range(50.0..=10000.0).suffix(" g"));
                 ui.label("on a");
-                ui.add(egui::DragValue::new(&mut self.a.empty_g).range(0.0..=2000.0).suffix(" g"));
+                ui.add(crate::ui_util::dv(&mut self.a.empty_g).range(0.0..=2000.0).suffix(" g"));
                 ui.label("spool");
                 if self.db_rx.is_some() {
                     ui.spinner();
@@ -337,7 +337,7 @@ impl Spools {
                 ui.checkbox(&mut self.a_price_on, "");
                 if self.a_price_on {
                     let p = self.a.price.get_or_insert(0.0);
-                    ui.add(egui::DragValue::new(p).range(0.0..=100000.0));
+                    ui.add(crate::ui_util::dv(p).range(0.0..=100000.0));
                 } else {
                     self.a.price = None;
                 }
@@ -357,7 +357,7 @@ impl Spools {
             });
             ui.end_row();
             ui.label("How many");
-            ui.add(egui::DragValue::new(&mut self.a_count).range(1..=50));
+            ui.add(crate::ui_util::dv(&mut self.a_count).range(1..=50));
             ui.end_row();
         });
         if preset_changed {
@@ -455,7 +455,7 @@ impl Spools {
                         let spool = format!("Weight on the scale, spool included. The empty spool ({:.0} g) is taken off.", s.empty_g);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(w).range(0.0..=20000.0).suffix(" g")).on_hover_text(&spool);
+                                ui.add(crate::ui_util::dv(w).range(0.0..=20000.0).suffix(" g")).on_hover_text(&spool);
                                 if crate::ui_util::gated(ui, &[(*w <= 0.0, "Type the weight on the scale first.")], egui::Button::new("Set").small()).on_hover_text(&spool).clicked() {
                                     s.weigh(*w);
                                     *w = 0.0;

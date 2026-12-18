@@ -1276,13 +1276,13 @@ impl App {
                         ui.end_row();
                         ui.label("Nozzle range °C");
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut w.min_temp).range(150.0..=350.0).speed(1.0));
+                            ui.add(crate::ui_util::dv(&mut w.min_temp).range(150.0..=350.0).speed(1.0));
                             ui.label("–");
-                            ui.add(egui::DragValue::new(&mut w.max_temp).range(150.0..=350.0).speed(1.0));
+                            ui.add(crate::ui_util::dv(&mut w.max_temp).range(150.0..=350.0).speed(1.0));
                         });
                         ui.end_row();
                         ui.label("Pressure advance");
-                        ui.add(egui::DragValue::new(&mut w.pressure).range(0.0..=1.0).speed(0.001).max_decimals(3));
+                        ui.add(crate::ui_util::dv(&mut w.pressure).range(0.0..=1.0).speed(0.001).max_decimals(3));
                         ui.end_row();
                     });
                     match ed.binding {

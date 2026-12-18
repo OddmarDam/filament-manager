@@ -92,7 +92,7 @@ impl Calibrate {
                     ui.label(*label);
                     ui.weak(fmt(self.orig[i]));
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut self.vals[i]).speed(*step).range(*lo..=*hi).max_decimals(3));
+                        ui.add(crate::ui_util::dv(&mut self.vals[i]).speed(*step).range(*lo..=*hi).max_decimals(3));
                         if *key == "pressure_advance" {
                             ui.checkbox(&mut self.pa_on, "on");
                         }

@@ -235,15 +235,15 @@ impl Helper {
                     if self.step == Step::Shrinkage {
                         for (label, v) in [("size", &mut self.size), ("X", &mut self.mx), ("Y", &mut self.my), ("Z", &mut self.mz)] {
                             ui.label(label);
-                            ui.add(egui::DragValue::new(v).speed(0.05).range(0.0..=400.0).max_decimals(2).suffix(" mm"));
+                            ui.add(crate::ui_util::dv(v).speed(0.05).range(0.0..=400.0).max_decimals(2).suffix(" mm"));
                         }
                     } else if self.tower {
                         ui.label("start");
-                        ui.add(egui::DragValue::new(&mut self.start).speed(0.01).max_decimals(4));
+                        ui.add(crate::ui_util::dv(&mut self.start).speed(0.01).max_decimals(4));
                         ui.label("step / mm");
-                        ui.add(egui::DragValue::new(&mut self.stepv).speed(0.001).max_decimals(4));
+                        ui.add(crate::ui_util::dv(&mut self.stepv).speed(0.001).max_decimals(4));
                         ui.label("height mm");
-                        ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.0..=300.0).max_decimals(1));
+                        ui.add(crate::ui_util::dv(&mut self.height).speed(0.1).range(0.0..=300.0).max_decimals(1));
                     } else {
                         let (label, speed, decimals) = match self.step {
                             Step::Temperature => ("°C", 1.0, 0),
@@ -251,7 +251,7 @@ impl Helper {
                             _ => ("value", 0.001, 4),
                         };
                         ui.label(label);
-                        ui.add(egui::DragValue::new(&mut self.value).speed(speed).max_decimals(decimals));
+                        ui.add(crate::ui_util::dv(&mut self.value).speed(speed).max_decimals(decimals));
                     }
                 });
 

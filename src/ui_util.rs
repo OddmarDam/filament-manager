@@ -30,3 +30,8 @@ mod tests {
         assert_eq!(super::reason(&[(false, "a")]), None);
     }
 }
+
+/// A number field that also takes a decimal comma ("0,5"), for countries that type it that way.
+pub fn dv<'a, N: eframe::egui::emath::Numeric>(value: &'a mut N) -> eframe::egui::DragValue<'a> {
+    eframe::egui::DragValue::new(value).custom_parser(|s| s.trim().replace(',', ".").parse::<f64>().ok())
+}

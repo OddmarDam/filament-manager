@@ -377,28 +377,28 @@ impl Wizard {
                 ui.end_row();
                 ui.label("Nozzle °C");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut d.nozzle).range(150.0..=350.0));
+                    ui.add(crate::ui_util::dv(&mut d.nozzle).range(150.0..=350.0));
                     ui.label("first layer");
-                    ui.add(egui::DragValue::new(&mut d.first_layer).range(150.0..=350.0));
+                    ui.add(crate::ui_util::dv(&mut d.first_layer).range(150.0..=350.0));
                     ui.label("range");
-                    ui.add(egui::DragValue::new(&mut d.range_low).range(150.0..=350.0));
+                    ui.add(crate::ui_util::dv(&mut d.range_low).range(150.0..=350.0));
                     ui.label("–");
-                    ui.add(egui::DragValue::new(&mut d.range_high).range(150.0..=350.0));
+                    ui.add(crate::ui_util::dv(&mut d.range_high).range(150.0..=350.0));
                 });
                 ui.end_row();
                 ui.label("Bed °C");
-                ui.add(egui::DragValue::new(&mut d.bed).range(0.0..=130.0))
+                ui.add(crate::ui_util::dv(&mut d.bed).range(0.0..=130.0))
                     .on_hover_text("Set for the textured and the smooth (hot) plate, first and other layers");
                 ui.end_row();
                 ui.label("Density g/cm³");
-                ui.add(egui::DragValue::new(&mut d.density).range(0.5..=3.0).speed(0.01).max_decimals(2));
+                ui.add(crate::ui_util::dv(&mut d.density).range(0.5..=3.0).speed(0.01).max_decimals(2));
                 ui.end_row();
                 ui.label("Price per kg");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.cost_on, "");
                     if self.cost_on {
                         let c = d.cost.get_or_insert(0.0);
-                        ui.add(egui::DragValue::new(c).range(0.0..=10000.0));
+                        ui.add(crate::ui_util::dv(c).range(0.0..=10000.0));
                     } else {
                         d.cost = None;
                         ui.weak("keep the parent's");
@@ -468,7 +468,7 @@ fn optional(ui: &mut egui::Ui, label: &str, v: &mut Option<f64>, default: f64, s
         }
         match v {
             Some(x) => {
-                ui.add(egui::DragValue::new(x).range(range).speed(speed).max_decimals(3));
+                ui.add(crate::ui_util::dv(x).range(range).speed(speed).max_decimals(3));
             }
             None => {
                 ui.weak("keep the parent's until you calibrate");
