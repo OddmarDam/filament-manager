@@ -2,7 +2,7 @@
 //! calibrating flow and pressure advance, and optionally update the printer list too.
 
 use crate::cp_store::{CpStore, first_str};
-use eframe::egui::{self, Color32};
+use eframe::egui;
 
 /// The settings offered, as (label, key, step, range). Bed temperature writes all four plate keys.
 const FIELDS: &[(&str, &str, f64, (f64, f64))] = &[
@@ -102,12 +102,12 @@ impl Calibrate {
             });
             ui.small("Values are written into the preset itself; anything you don't change still comes from its parent.");
             let mut push = self.push && !printing;
-            if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
+            if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Actions ▾ → Update).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
                 self.push = push;
             }
             let changes = self.changes();
             if let Some(e) = &self.error {
-                ui.colored_label(Color32::from_rgb(0xd9, 0x53, 0x4f), e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             ui.horizontal(|ui| {
                 let label = if changes.is_empty() { "No changes".to_string() } else { format!("Save {} change(s)", changes.len()) };

@@ -16,15 +16,17 @@ enum Shot {
     NewFilament,
     Calibrate,
     Spools,
+    Settings,
 }
 
-const SHOTS: [(&str, Shot); 6] = [
+const SHOTS: [(&str, Shot); 7] = [
     ("main", Shot::Main),
     ("menu", Shot::Menu),
     ("rename", Shot::Rename),
     ("new-filament", Shot::NewFilament),
     ("calibrate", Shot::Calibrate),
     ("spools", Shot::Spools),
+    ("settings", Shot::Settings),
 ];
 
 /// Frames to let a view settle (layout, fonts, background loads) before capturing it.
@@ -83,6 +85,11 @@ impl App {
                 ctx.data_mut(|m| m.insert_temp(crop_id(), r));
             }
         }
+        if shot == Shot::Settings {
+            if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("Settings"))) {
+                ctx.data_mut(|m| m.insert_temp(crop_id(), r));
+            }
+        }
         if s.rx.is_none() && ready && s.frames > SETTLE {
             let (tx, rx) = channel();
             let cb = egui::ScreenshotCallback::new(move |img| {
@@ -135,6 +142,7 @@ impl App {
             }
             Shot::Calibrate => self.calib = Some(crate::cal_ui::Helper::new(SHOWN)),
             Shot::Spools => self.spools = Some(crate::ui_extra::Spools::new()),
+            Shot::Settings => self.settings_win = Some(Default::default()),
         }
     }
 
@@ -145,6 +153,7 @@ impl App {
         self.wizard = None;
         self.calib = None;
         self.spools = None;
+        self.settings_win = None;
     }
 }
 

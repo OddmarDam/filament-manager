@@ -52,4 +52,5 @@ assets = [
     ["assets/icon-128.png", "usr/share/icons/hicolor/128x128/apps/filament-manager.png", "644"],
     ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/filament-manager.png", "644"],
     ["README.md", "usr/share/doc/filament-manager/", "644"],
+    ["assets/fonts/Inter-LICENSE.txt", "usr/share/doc/filament-manager/", "644"],
 ]

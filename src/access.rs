@@ -8,15 +8,13 @@
 
 use crate::printer_db::ssh;
 use anyhow::{Context, Result, anyhow};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use russh::keys::ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair, private::KeypairData};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
-const GREEN: Color32 = Color32::from_rgb(0x3c, 0x9a, 0x50);
 /// Dropbear on the K2 reads this file, not `~/.ssh/authorized_keys`.
 const AUTHORIZED_KEYS: &str = "/etc/dropbear/authorized_keys";
 
@@ -220,17 +218,17 @@ impl Access {
                     ui.spinner();
                 }
                 if host.is_empty() {
-                    ui.colored_label(RED, "Enter the printer's address in the toolbar first.");
+                    ui.colored_label(crate::theme::red(ui), "Enter the printer's address in the toolbar first.");
                 } else {
                     ui.weak(format!("root@{host}"));
                 }
             });
             match &self.result {
                 Some(Ok(m)) => {
-                    ui.colored_label(GREEN, m);
+                    ui.colored_label(crate::theme::green(ui), m);
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(RED, e);
+                    ui.colored_label(crate::theme::red(ui), e);
                     let changed = e.contains("IDENTIFICATION HAS CHANGED") || e.contains("host key differs") || e.contains("Host key verification failed");
                     if changed && crate::ui_util::gated(ui, &[(busy, "Working…")], egui::Button::new("Forget old host key")).clicked() {
                         let h = host.clone();

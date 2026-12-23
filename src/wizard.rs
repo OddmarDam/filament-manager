@@ -23,8 +23,6 @@ enum Source {
     File,
 }
 
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
-const AMBER: Color32 = Color32::from_rgb(0xe0, 0x9b, 0x2d);
 
 pub struct Wizard {
     source: Source,
@@ -194,7 +192,7 @@ impl Wizard {
             }
         });
         if let Some(e) = &self.load_error {
-            ui.colored_label(RED, e);
+            ui.colored_label(crate::theme::red(ui), e);
         }
         let Some(db) = self.db.clone() else { return };
         let demo = self.demo.take();
@@ -270,7 +268,7 @@ impl Wizard {
         list.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
         let no_brand = self.m_vendor.trim().is_empty();
         if no_brand {
-            ui.colored_label(egui::Color32::from_rgb(0xd9, 0x8a, 0x2b), "Type the brand first (e.g. Copymaster3D); then click a preset below.");
+            ui.colored_label(crate::theme::amber(ui), "Type the brand first (e.g. Copymaster3D); then click a preset below.");
         } else {
             ui.weak("Click the preset closest to your filament.");
         }
@@ -345,7 +343,7 @@ impl Wizard {
     fn draft_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) -> Option<Create> {
         let Some(d) = &mut self.draft else {
             if let Some(e) = &self.error {
-                ui.colored_label(RED, e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             return None;
         };
@@ -417,7 +415,7 @@ impl Wizard {
 
         ui.separator();
         let mut to_printer = self.to_printer && !self.printing;
-        if crate::ui_util::gated(ui, &[(self.printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut to_printer, "Also add it to the printer's filament list"))
+        if crate::ui_util::gated(ui, &[(self.printing, "The printer is printing; update its list after the print (Actions ▾ → Update).")], egui::Checkbox::new(&mut to_printer, "Also add it to the printer's filament list"))
             .on_hover_text("Over SSH. The touchscreen restarts for about half a minute.")
             .changed()
         {
@@ -427,11 +425,11 @@ impl Wizard {
 
         let valid = new_filament::validate(store, d);
         if let Err(e) = &valid {
-            ui.colored_label(AMBER, e.to_string());
+            ui.colored_label(crate::theme::amber(ui), e.to_string());
         }
         if self.cp_running {
             ui.colored_label(
-                AMBER,
+                crate::theme::amber(ui),
                 format!(
                     "{0} is running: that's fine, but it only shows the new preset after a restart. \
                      If you replace a preset, don't save that preset in {0} before restarting it.",
@@ -440,12 +438,12 @@ impl Wizard {
             );
         }
         if let Some(e) = &self.error {
-            ui.colored_label(RED, e);
+            ui.colored_label(crate::theme::red(ui), e);
         }
         ui.horizontal(|ui| {
             let invalid = valid.as_ref().err().map(|e| format!("{e:#}"));
             let blocked = [(self.working, "Creating…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
-            if crate::ui_util::gated(ui, &blocked, egui::Button::new("Create preset")).clicked() {
+            if crate::ui_util::gated(ui, &blocked, crate::theme::primary(ui, "Create preset")).clicked() {
                 self.error = None;
                 create = Some(Create { draft: d.clone(), to_printer: self.to_printer && !self.printing, overwrite: self.overwrite });
             }

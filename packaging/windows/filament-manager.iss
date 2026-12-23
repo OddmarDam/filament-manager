@@ -50,6 +50,7 @@ Source: "..\..\assets\filament-manager.ico"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\fonts\Inter-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Filament Manager"; Filename: "{app}\filament-manager.exe"; IconFilename: "{app}\filament-manager.ico"

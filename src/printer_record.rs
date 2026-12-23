@@ -79,6 +79,20 @@ pub fn removed(host: &str, names: &[String]) {
     })
 }
 
+/// A preset got a new name: what was put on any printer from it can still be put back.
+pub fn preset_renamed(old: &str, new: &str) {
+    with(|r| ((), rename_in(r, old, new)))
+}
+
+fn rename_in(r: &mut Record, old: &str, new: &str) -> bool {
+    let mut changed = false;
+    for a in r.values_mut().flatten().filter(|a| a.preset == old) {
+        a.preset = new.to_string();
+        changed = true;
+    }
+    changed
+}
+
 /// What was added to `host` that its list no longer has. Empty while the snapshot has no
 /// materials (no reply from the printer), so a failed read never looks like a reset.
 pub fn missing(host: &str, snap: &PrinterSnapshot) -> Vec<Added> {
@@ -117,6 +131,15 @@ pub fn seed(host: &str, snap: &PrinterSnapshot, preset_for: impl Fn(&str) -> Opt
 mod tests {
     use super::*;
     use crate::printer::PrinterMaterial;
+
+    #[test]
+    fn rename_follows_on_every_printer() {
+        let a = |p: &str| Added { preset: p.into(), name: "Shown".into(), id: None };
+        let mut r = Record::from([("one".into(), vec![a("Old"), a("Other")]), ("two".into(), vec![a("Old")])]);
+        assert!(rename_in(&mut r, "Old", "New"));
+        assert_eq!((r["one"][0].preset.as_str(), r["one"][1].preset.as_str(), r["two"][0].preset.as_str()), ("New", "Other", "New"));
+        assert!(!rename_in(&mut r, "Old", "New"));
+    }
 
     fn mat(name: &str, id: &str) -> PrinterMaterial {
         PrinterMaterial {

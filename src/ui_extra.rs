@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
 
 // ---------------------------------------------------------------- Tidy printer
 
@@ -82,7 +81,7 @@ impl Tidy {
                 });
             }
             if let Some(e) = &self.error {
-                ui.colored_label(RED, e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             let Some(p) = &self.plan else { return };
             ui.separator();
@@ -250,7 +249,7 @@ impl Spools {
             self.reload();
         }
         if let Some(p) = crate::shared::problem() {
-            ui.colored_label(egui::Color32::from_rgb(0xd9, 0x8a, 0x2b), p);
+            ui.colored_label(crate::theme::amber(ui), p);
         }
         if let Some(rx) = &self.db_rx {
             if let Ok(r) = rx.try_recv() {
@@ -260,7 +259,7 @@ impl Spools {
         }
         {
             ui.horizontal(|ui| {
-                if ui.button(if self.adding { "Cancel adding" } else { "＋ Add spool" }).clicked() {
+                if ui.add(if self.adding { egui::Button::new("Cancel adding") } else { crate::theme::primary(ui, "＋ Add spool") }).clicked() {
                     self.adding = !self.adding;
                     self.a = blank();
                     self.a_count = 1;
@@ -275,7 +274,7 @@ impl Spools {
                 ));
             });
             if let Some(e) = &self.error {
-                ui.colored_label(RED, e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             if self.adding {
                 self.add_form(ui, store, printer);
@@ -393,10 +392,10 @@ impl Spools {
             .column(Column::exact(28.0)) // #
             .column(Column::remainder().at_least(230.0).clip(true)) // filament
             .column(Column::exact(130.0)) // where
-            .column(Column::exact(80.0)) // left
+            .column(Column::exact(130.0)) // left
             .column(Column::exact(100.0)) // bar
-            .column(Column::exact(140.0)) // weigh
-            .column(Column::exact(250.0)) // actions
+            .column(Column::exact(200.0)) // weigh
+            .column(Column::exact(270.0)) // actions
             .header(22.0, |mut h| {
                 for t in ["", "#", "Filament", "Where", "Left", "", "Weigh on scale", ""] {
                     h.col(|ui| {
@@ -405,7 +404,7 @@ impl Spools {
                 }
             })
             .body(|body| {
-                body.rows(46.0, ids.len(), |mut row| {
+                body.rows(50.0, ids.len(), |mut row| {
                     let id = ids[row.index()];
                     let in_slot = printer.and_then(|p| {
                         let s = self.inv.spools.iter().find(|s| s.id == id)?;
@@ -448,7 +447,11 @@ impl Spools {
                     });
                     row.col(|ui| {
                         let pct = s.percent() as f32 / 100.0;
-                        ui.add(egui::ProgressBar::new(pct).desired_width(90.0).text(format!("{:.0} %", pct * 100.0)));
+                        ui.vertical(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(format!("{:.0} %", pct * 100.0));
+                            crate::theme::level(ui, pct);
+                        });
                     });
                     row.col(|ui| {
                         let w = self.weigh.entry(id).or_insert(0.0);

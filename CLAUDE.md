@@ -35,3 +35,11 @@ The release signing key is `~/.config/filament-manager-release/release_key` on O
 the private key on GitHub, not even as an Actions secret**: anyone who could change the workflow
 could then sign a release. Release from a machine that has the key. If the key is lost, updates
 stop working: users have to download one release by hand that carries a new public key.
+
+## Look and screenshots
+
+- All colours, fonts and shared widgets (cards, pills, primary buttons, banners) are in `src/theme.rs`.
+  Don't write `Color32::from_rgb` in a window: use `theme::red(ui)` etc., so it works in dark and light.
+  A test checks the contrast of both palettes. The font is Inter (OFL, `assets/fonts/`).
+- After a UI change, refresh the pictures: `FM_SCREENSHOTS=docs/screenshots ./target/release/filament-manager`
+  (sandboxed demo). `FM_SCREENSHOTS_THEME=light` takes the light theme; use another folder for those.

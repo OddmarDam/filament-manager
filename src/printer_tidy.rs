@@ -97,6 +97,43 @@ pub fn plan(host: &str, days: Option<u32>) -> Result<Plan> {
     Ok(p)
 }
 
+/// The folders that hold no more files. When the printer can't say, the folder stays.
+fn emptied(host: &str, dirs: std::collections::BTreeSet<String>) -> Vec<String> {
+    if dirs.is_empty() {
+        return vec![];
+    }
+    let Ok(list) = moonraker(host, "/server/files/list?root=gcodes") else { return vec![] };
+    let Some(left) = list.get("result").and_then(Value::as_array) else { return vec![] };
+    let left: Vec<&str> = left.iter().filter_map(|f| f["path"].as_str()).collect();
+    dirs.into_iter()
+        .filter(|d| !holds_any(d, &left))
+        .filter(|d| {
+            // The list above has print files only; the folder may hold others. In the folders the
+            // printer unpacks a sliced project into (".Name_gcode.3mf") those are its own leftovers.
+            let unpacked = d.starts_with('.') && d.ends_with(".3mf");
+            unpacked || moonraker(host, &format!("/server/files/directory?path=gcodes/{}", urlencode(d)))
+                .is_ok_and(|v| v.pointer("/result/files").and_then(Value::as_array).is_some_and(Vec::is_empty))
+        })
+        .collect()
+}
+
+/// Whether one of `paths` lies in folder `dir` or below it.
+fn holds_any(dir: &str, paths: &[&str]) -> bool {
+    paths.iter().any(|p| p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')))
+}
+
+#[cfg(test)]
+mod folder_tests {
+    #[test]
+    fn folder_with_kept_files_stays() {
+        let left = ["parts/new.gcode", "boat/sub/a.gcode", "partsbox.gcode"];
+        assert!(super::holds_any("parts", &left));
+        assert!(super::holds_any("boat", &left));
+        assert!(!super::holds_any("part", &left));
+        assert!(!super::holds_any("old", &left));
+    }
+}
+
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -120,7 +157,8 @@ pub fn apply(host: &str, plan: &Plan, files: bool, logs: bool) -> Result<String>
                 ok += 1;
             }
         }
-        for d in dirs {
+        // A folder goes only when nothing is left in it: it can hold newer files that are kept.
+        for d in emptied(host, dirs) {
             let url = format!("http://{host}:7125/server/files/directory?path=gcodes/{}&force=true", urlencode(&d));
             let _ = client.delete(url).send();
         }

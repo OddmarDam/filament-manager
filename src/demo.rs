@@ -1,5 +1,7 @@
 //! Screenshot mode: `FM_SCREENSHOTS=<folder> filament-manager` (Linux).
 //!
+//! `FM_SCREENSHOTS_THEME=light` takes them in the light theme (dark otherwise).
+//!
 //! The app runs on a made-up setup in a temporary folder, walks through its main views by itself,
 //! saves a PNG of each into `<folder>` and quits. Nothing of the real setup is read or changed
 //! except two read-only sources: Creality Print's system presets (linked in, they're Creality's
@@ -90,7 +92,8 @@ pub fn prepare() -> Result<()> {
     std::fs::create_dir_all(&cfg)?;
     let settings = json!({
         "host": HOST, "machine": PRINTER, "slicer": "CrealityPrint", "skip_update_check": true,
-        "hide_sync_off_note": true, "hide_both_sync_note": true, "detail_width": 520.0,
+        "hide_sync_off_note": true, "hide_both_sync_note": true, "detail_width": 460.0,
+        "look": if std::env::var("FM_SCREENSHOTS_THEME").is_ok_and(|v| v == "light") { "Light" } else { "Dark" },
     });
     std::fs::write(cfg.join("settings.json"), serde_json::to_string_pretty(&settings)?)?;
     if spoolman_cache.exists() {

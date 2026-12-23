@@ -5,10 +5,8 @@
 
 use crate::cp_store::Slicer;
 use crate::settings::Settings;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 
-const ORANGE: Color32 = Color32::from_rgb(0xd9, 0x8a, 0x2b);
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
 
 #[derive(Default)]
 pub struct SettingsWin {
@@ -43,7 +41,7 @@ pub struct Ctx<'a> {
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(title).strong().size(15.0));
+    ui.label(crate::theme::bold(title).size(15.0));
     ui.add_space(2.0);
 }
 
@@ -52,7 +50,7 @@ impl SettingsWin {
         let mut out = Outcome::default();
         egui::Window::new("Settings").open(open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
             egui::Grid::new("settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label(RichText::new("Printer").strong().size(15.0));
+                ui.label(crate::theme::bold("Printer").size(15.0));
                 ui.end_row();
 
                 ui.label("Address");
@@ -106,7 +104,7 @@ impl SettingsWin {
                 }
                 ui.end_row();
 
-                ui.label(RichText::new("Slicer").strong().size(15.0));
+                ui.label(crate::theme::bold("Slicer").size(15.0));
                 ui.end_row();
 
                 ui.label("Presets from");
@@ -148,7 +146,7 @@ impl SettingsWin {
                                 }
                                 (true, true) => {
                                     ui.colored_label(
-                                        ORANGE,
+                                        crate::theme::amber(ui),
                                         "\"Sync user presets\" is on in Creality Print, so filaments go through the Creality cloud as well as the shared \
                                          folder. Turn it off in Creality Print → Preferences so the two don't undo each other's changes.",
                                     );
@@ -160,7 +158,7 @@ impl SettingsWin {
                                 }
                                 (false, false) => {
                                     ui.colored_label(
-                                        ORANGE,
+                                        crate::theme::amber(ui),
                                         "\"Sync user presets\" is off in Creality Print and no shared folder is set: filaments stay on this computer.",
                                     );
                                     Some(&mut s.hide_sync_off_note)
@@ -182,6 +180,19 @@ impl SettingsWin {
             ui.separator();
             section(ui, "Share between computers");
             self.share_ui(ui, s, &mut out);
+
+            ui.separator();
+            section(ui, "Appearance");
+            ui.horizontal(|ui| {
+                let before = s.look;
+                for x in crate::theme::Look::ALL {
+                    ui.radio_value(&mut s.look, x, x.name());
+                }
+                if s.look != before {
+                    s.look.apply(ui.ctx());
+                    s.save();
+                }
+            });
 
             ui.separator();
             section(ui, "Updates");
@@ -215,7 +226,7 @@ impl SettingsWin {
                     }
                 });
                 if let Some(p) = crate::shared::problem() {
-                    ui.colored_label(ORANGE, p);
+                    ui.colored_label(crate::theme::amber(ui), p);
                 }
                 if ui.button("Stop sharing").on_hover_text("Copy the shared files to this computer and use them from here").clicked() {
                     self.share_msg = Some(crate::shared::stop_sharing().map_err(|e| format!("{e:#}")));
@@ -256,7 +267,7 @@ impl SettingsWin {
                 ui.label(m);
             }
             Some(Err(e)) => {
-                ui.colored_label(RED, e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             _ => {}
         }

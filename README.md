@@ -315,4 +315,5 @@ anywhere. It only contacts other systems when you use a feature that needs them:
 
 ## Licence
 
-MIT or Apache-2.0, at your option.
+MIT or Apache-2.0, at your option. The app's font, [Inter](https://github.com/rsms/inter), is under the
+SIL Open Font License (`assets/fonts/Inter-LICENSE.txt`).

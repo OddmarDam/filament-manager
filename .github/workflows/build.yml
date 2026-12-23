@@ -44,7 +44,7 @@ jobs:
           cp target/release/filament-manager "$NAME/"
           cp -r assets "$NAME/"
           cp tools/install-desktop.sh "$NAME/tools/"
-          cp README.md LICENSE-MIT LICENSE-APACHE "$NAME/"
+          cp README.md LICENSE-MIT LICENSE-APACHE assets/fonts/Inter-LICENSE.txt "$NAME/"
           tar czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
       # The .deb is built on every push, so a broken package shows up before a release.
@@ -84,7 +84,7 @@ jobs:
         run: |
           $name = "filament-manager-$env:GITHUB_REF_NAME-windows-x86_64"
           New-Item -ItemType Directory -Path $name | Out-Null
-          Copy-Item target/release/filament-manager.exe, README.md, LICENSE-MIT, LICENSE-APACHE $name
+          Copy-Item target/release/filament-manager.exe, README.md, LICENSE-MIT, LICENSE-APACHE, assets/fonts/Inter-LICENSE.txt $name
           Copy-Item -Recurse assets $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()

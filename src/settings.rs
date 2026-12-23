@@ -22,6 +22,9 @@ pub struct Settings {
     /// Add filaments to the printer's list as Generic instead of under their own brand.
     #[serde(default)]
     pub generic_brand_only: bool,
+    /// Dark, light, or the desktop's choice.
+    #[serde(default)]
+    pub look: crate::theme::Look,
     /// Width of the details panel on the right, as last set by dragging it.
     #[serde(default)]
     pub detail_width: Option<f32>,

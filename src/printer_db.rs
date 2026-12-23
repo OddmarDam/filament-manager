@@ -127,7 +127,8 @@ fn own_id(db: &Value, name: &str) -> String {
         .iter()
         .filter(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(name))
         .filter_map(id_of)
-        .find(|&n| n >= FIRST_OWN_ID);
+        .filter(|&n| n >= FIRST_OWN_ID)
+        .last();
     let n = existing.unwrap_or_else(|| list(db).iter().filter_map(id_of).filter(|&n| n >= FIRST_OWN_ID).max().map_or(FIRST_OWN_ID, |n| n + 1));
     format!("{n:05}")
 }
@@ -246,11 +247,12 @@ fn entry_with_brands(store: &CpStore, preset_name: &str, display_name: &str, col
     Ok(Value::Object(e))
 }
 
-/// Replace an entry with the same name, or append. Returns true if one was replaced.
+/// Replace the entry with the same name, or append. Of several copies the last (the newest) is
+/// replaced: that is the one slots bind to and `prune` keeps. Returns true if one was replaced.
 pub fn upsert(db: &mut Value, entry: Value) -> bool {
     let name = entry.pointer("/base/name").cloned();
     let l = db.pointer_mut("/result/list").and_then(Value::as_array_mut).unwrap();
-    let replaced = match l.iter().position(|m| m.pointer("/base/name") == name.as_ref()) {
+    let replaced = match l.iter().rposition(|m| m.pointer("/base/name") == name.as_ref()) {
         Some(i) => {
             l[i] = entry;
             true
@@ -447,10 +449,26 @@ pub fn duplicated_names(names: impl IntoIterator<Item = String>) -> Vec<String> 
     seen.into_iter().filter(|(_, c)| *c > 1).map(|(n, _)| n).collect()
 }
 
+/// The names in `remove` that are Creality's own "Generic <type>" entries. New entries are modelled
+/// on those and slots fall back to them, so they are never taken off the list.
+fn stock_generics<'a>(db: &Value, remove: &'a [String]) -> Vec<&'a str> {
+    let is_stock = |n: &str| {
+        list(db).iter().any(|m| {
+            let get = |k: &str| m.pointer(&format!("/base/{k}")).and_then(Value::as_str).unwrap_or_default();
+            get("name") == n && get("brand") == "Generic" && n.eq_ignore_ascii_case(&format!("Generic {}", get("meterialType")))
+        })
+    };
+    remove.iter().map(String::as_str).filter(|n| is_stock(n)).collect()
+}
+
 /// Clean the printer's list in one write (one touchscreen restart): remove the filaments in
 /// `remove` and keep only one copy of those in `dedupe`.
 pub fn clean_list(host: &str, remove: &[String], dedupe: &[String]) -> Result<String> {
     let mut db = read(host)?;
+    let stock = stock_generics(&db, remove);
+    if !stock.is_empty() {
+        return Err(anyhow!("\"{}\" is Creality's own entry, which other filaments are built on; it stays on the printer", stock.join("\", \"")));
+    }
     let removed = prune(&mut db, remove, dedupe);
     if removed == 0 {
         return Ok("Nothing to remove: the printer's list already matches.".into());
@@ -474,36 +492,6 @@ pub fn clean_list(host: &str, remove: &[String], dedupe: &[String]) -> Result<St
         }
         if std::time::Instant::now() > deadline {
             return Err(anyhow!("wrote the list, but the printer didn't show {want} entries within 2 minutes; backup in {}", bdir.display()));
-        }
-    }
-}
-
-/// Remove every entry with this name from the printer's list and wait until it's gone.
-pub fn remove_filament(host: &str, name: &str) -> Result<String> {
-    let mut db = read(host)?;
-    let l = db.pointer_mut("/result/list").and_then(Value::as_array_mut).unwrap();
-    let before = l.len();
-    l.retain(|m| m.pointer("/base/name").and_then(Value::as_str) != Some(name));
-    let removed = before - l.len();
-    if removed == 0 {
-        return Ok(format!("\"{name}\" was not on the printer's list"));
-    }
-    let n = l.len();
-    db["result"]["count"] = json!(n);
-    let mut options = read_options(host)?;
-    let options_changed = options.as_mut().is_some_and(|o| options_remove(o, name));
-    let bdir = write(host, &db, if options_changed { options.as_ref() } else { None })?;
-    crate::printer_record::removed(host, &[name.to_string()]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        if let Ok(snap) = crate::printer::fetch(host) {
-            if !snap.materials.iter().any(|m| m.name == name) {
-                return Ok(format!("Removed \"{name}\" from the printer ({} materials). Old list backed up in {}", snap.materials.len(), bdir.display()));
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            return Err(anyhow!("wrote the list, but \"{name}\" still shows after 2 minutes; backup in {}", bdir.display()));
         }
     }
 }
@@ -644,6 +632,24 @@ mod tests {
         let e = entry_from_preset(&store, "Generic PLA @Creality K2 Pro 0.4 nozzle - Copy(1)", "My PLA", "#000000", &db).unwrap();
         assert_eq!(e.pointer("/base/brand").unwrap(), "Generic");
         assert_eq!(e.pointer("/base/id").unwrap(), "00001");
+    }
+
+    #[test]
+    fn update_changes_the_copy_that_is_kept() {
+        let entry = |id: &str, pa: &str| json!({"base": {"name": "Mine", "brand": "X", "meterialType": "PLA", "id": id}, "kvParam": {"pressure_advance": pa}});
+        let mut db = json!({"result": {"list": [entry("95001", "0.01"), entry("95002", "0.02")]}});
+        assert_eq!(own_id(&db, "Mine"), "95002", "the newest copy's id");
+        assert!(upsert(&mut db, entry("95002", "0.05")));
+        assert_eq!(prune(&mut db, &[], &["Mine".into()]), 1);
+        assert_eq!(list(&db).len(), 1);
+        assert_eq!(list(&db)[0].pointer("/kvParam/pressure_advance").unwrap(), "0.05", "the update survives removing duplicates");
+    }
+
+    #[test]
+    fn stock_generic_entries_are_not_removed() {
+        let db = printer_db();
+        let names = vec!["Generic PLA".to_string(), "PrimaValue PLA+".to_string()];
+        assert_eq!(stock_generics(&db, &names), vec!["Generic PLA"]);
     }
 
     #[test]

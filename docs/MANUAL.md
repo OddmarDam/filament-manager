@@ -24,14 +24,18 @@ A short guide to everyday use. For what the app is and how to install it, see th
 4. Click **Set up access…** and type the printer's root password once. The app puts its own key on
    the printer and tests it; the password is not saved. Without this you can still look at
    everything and edit presets, but not change the printer's filament list.
-5. Close Settings. The list fills in.
+5. Pick dark or light under **Appearance**, or leave it on the desktop's choice.
+6. Close Settings. The list fills in.
+
+![Settings](screenshots/settings.png)
 
 ## The main window
 
 ![Main window](screenshots/main.png)
 
-- **Left: the CFS.** What each slot holds, its temperatures and the spool in it (if you track
-  spools), plus humidity and what the printer is doing.
+- **Left: the CFS.** One card per slot: what it holds, its temperatures and how much is left on the
+  spool in it (if you track spools), plus humidity and what the printer is doing. During a print the
+  slot feeding it has a blue frame.
 - **Middle: your filaments.** One row per filament, wherever it lives:
   - **Local**: there is a preset for it in your slicer.
   - **Cloud**: it's in your Creality cloud account (tick **Also list my Creality cloud presets** in Settings to check).
@@ -41,6 +45,7 @@ A short guide to everyday use. For what the app is and how to install it, see th
     problems** to see just those.
 - **Right: details** of the filament you clicked: its settings, what it changes from the preset
   it's based on, its cloud copy and its printer entries.
+- **Bottom:** how many filaments are in the slicer, the cloud and the printer.
 
 **⟳ Refresh** reads everything again. The app also notices by itself when the slicer saves a preset.
 
@@ -145,7 +150,7 @@ Click **Spools** in the top bar.
 
 The printer collects duplicates and leftovers over time.
 
-- **Remove N duplicates…** in the top bar keeps one copy of each filament.
+- **Remove N duplicates…** under the top bar keeps one copy of each filament.
 - Rows that are on the printer but no longer in your slicer offer **Remove from printer…**.
 - **Tidy printer…** deletes old print files and logs; it shows what it will delete first.
 
@@ -188,9 +193,9 @@ the backup folder is on your computer. To undo a change, copy the files from its
 | Printer actions are greyed out | Hover to see why: no address, no printer access yet, or the printer is printing. |
 | A new or renamed preset doesn't show in the slicer | Restart the slicer. |
 | A deleted or renamed preset comes back | The slicer had it open and saved it, or the cloud copy wasn't deleted. Delete it again with the slicer closed, with the cloud tick on. |
-| "printer holds 2 copies" | **Remove duplicates…** in the top bar, or **Keep one copy** on the filament. |
+| "printer holds 2 copies" | **Remove duplicates…** under the top bar, or **Keep one copy** on the filament. |
 | "looks like an accidental copy" | A `- Copy(1)` preset, usually made by mistake in the slicer. Delete it or rename it. |
 | A slot shows an old name | Set the slot again with **Edit** in the CFS panel. |
-| "⚠ N filaments gone from the printer…" in the top bar | A firmware update replaced the printer's list and brands with the factory ones. Click it and choose **Put them back**: they come back under their own brands and old ids, so loose CFS slots bind again. **Forget them** if you removed them on purpose. |
+| "⚠ N filaments gone from the printer…" under the top bar | A firmware update replaced the printer's list and brands with the factory ones. Click it and choose **Put them back**: they come back under their own brands and old ids, so loose CFS slots bind again. **Forget them** if you removed them on purpose. |
 
 Found a bug? Open an issue on [GitHub](https://github.com/OddmarDam/filament-manager/issues).

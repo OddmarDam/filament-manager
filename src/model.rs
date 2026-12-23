@@ -175,10 +175,12 @@ fn issues(r: &Row, inp: &Inputs) -> Vec<Issue> {
         v.push(Issue::PrinterDuplicates(r.printer.len()));
     }
     if let Some(_cloud) = inp.cloud {
-        if !r.printer.is_empty() && r.cloud.is_none() {
+        // Entries this app added over SSH never came from the cloud.
+        let from_cloud = inp.printer.is_some_and(|s| r.printer.iter().any(|&i| s.materials[i].is_user()));
+        if from_cloud && r.cloud.is_none() {
             v.push(Issue::PrinterOrphan);
         }
-        if r.local.is_some() && r.cloud.is_none() {
+        if r.local.is_some() && r.cloud.is_none() && r.printer.is_empty() {
             v.push(Issue::NotInCloud);
         }
         if r.local.is_none() && r.cloud.is_some() {
@@ -200,7 +202,7 @@ fn issues(r: &Row, inp: &Inputs) -> Vec<Issue> {
 }
 
 pub fn slot_of<'a>(snap: &'a PrinterSnapshot, label: &str) -> Option<&'a Slot> {
-    snap.slots.iter().find(|s| s.label() == label)
+    snap.slots.iter().chain(snap.external.iter()).find(|s| s.label() == label)
 }
 
 pub fn printer_entries<'a>(snap: &'a PrinterSnapshot, r: &Row) -> Vec<&'a PrinterMaterial> {
@@ -279,6 +281,11 @@ mod tests {
         let mut slots = slots;
         slots[1].name = "Anycubic PLA Basic".into();
         let snap = PrinterSnapshot { materials, slots, humidity, auto_refill: None, print_state: None, status: None, ..Default::default() };
+        // With the cloud checked: added over SSH is neither "deleted from cloud" nor unseen.
+        let rows = build(&Inputs { store: &store, cloud: Some(&[]), printer: Some(&snap), nozzle: "0.4" });
+        let any = rows.iter().find(|r| r.name.starts_with("Anycubic PLA Basic") && !r.printer.is_empty()).unwrap();
+        assert!(!any.issues.contains(&Issue::PrinterOrphan) && !any.issues.contains(&Issue::NotInCloud));
+
         let rows = build(&Inputs { store: &store, cloud: None, printer: Some(&snap), nozzle: "0.4" });
         let get = |n: &str| rows.iter().find(|r| r.name == n).unwrap();
         assert_eq!(get("Elegoo PLA").printer.len(), 2);

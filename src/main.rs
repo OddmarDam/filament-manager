@@ -29,6 +29,7 @@ mod printer;
 mod sim;
 mod slot_edit;
 mod spoolman;
+mod theme;
 mod ui_util;
 mod updater;
 mod watch;
@@ -96,7 +97,9 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
             let b = new_filament::delete(&store, name)?;
             println!("Deleted preset \"{name}\"; backup in {}", b.display());
             if args.iter().any(|a| a == "--printer") {
-                println!("{}", printer_db::remove_filament(&host, name)?);
+                let snap = printer::fetch(&host)?;
+                let names: std::collections::BTreeSet<String> = snap.materials.iter().filter(|m| model::same_name(name, &m.name)).map(|m| m.name.clone()).collect();
+                println!("{}", printer_db::clean_list(&host, &names.into_iter().collect::<Vec<_>>(), &[])?);
             }
         }
         "set" => {

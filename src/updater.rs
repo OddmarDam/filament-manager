@@ -13,7 +13,7 @@
 //! assets beside it don't change between versions in a way the app depends on.
 
 use anyhow::{Context, Result, anyhow, bail};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -25,8 +25,6 @@ const RELEASE_KEY: &str = include_str!("../assets/release-signing.pub");
 /// `ssh-keygen -Y sign -n` namespace, so a signature made for something else doesn't count.
 pub const SIG_NAMESPACE: &str = "filament-manager-release";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
-const GREEN: Color32 = Color32::from_rgb(0x3c, 0x9a, 0x50);
 
 #[cfg(windows)]
 const PLATFORM: &str = "windows-x86_64";
@@ -407,10 +405,10 @@ impl Updater {
                 }
             });
             if let Some(e) = &self.error {
-                ui.colored_label(RED, e);
+                ui.colored_label(crate::theme::red(ui), e);
             }
             if let Some(exe) = self.installed.clone() {
-                ui.colored_label(GREEN, "Update installed. Restart to use it.");
+                ui.colored_label(crate::theme::green(ui), "Update installed. Restart to use it.");
                 if ui.button("Restart now").clicked() {
                     match restart(&exe) {
                         Ok(()) => quit = true,
@@ -421,7 +419,7 @@ impl Updater {
             }
             let Some(u) = self.available.clone() else {
                 if self.checked && self.error.is_none() && !self.busy() {
-                    ui.colored_label(GREEN, "You have the latest version.");
+                    ui.colored_label(crate::theme::green(ui), "You have the latest version.");
                 }
                 return;
             };

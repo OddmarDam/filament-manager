@@ -208,7 +208,7 @@ impl App {
             let check = crate::new_filament::check_new_name(&d.store, &p.name, &text);
             let unchanged = text.trim() == p.name;
             if let (Err(e), false) = (&check, unchanged) {
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 60), format!("{e}"));
+                ui.colored_label(crate::theme::red(ui), format!("{e}"));
             }
 
             let printer_names: Vec<String> = match &d.printer {
@@ -249,13 +249,13 @@ impl App {
             }
             if self.slicer_open {
                 ui.colored_label(
-                    sev_color(Severity::Warn),
+                    sev_color(ui, Severity::Warn),
                     format!("{0} is open: it shows the old name until you restart it. Don't save the preset in {0} before that, or the old one comes back.", d.store.slicer.name()),
                 );
             }
             if !r.slots.is_empty() {
                 ui.colored_label(
-                    sev_color(Severity::Warn),
+                    sev_color(ui, Severity::Warn),
                     format!("It is set on slot {}; set the slot again after renaming so it shows the new name.", r.slots.join(", ")),
                 );
             }

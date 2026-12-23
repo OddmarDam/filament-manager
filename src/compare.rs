@@ -8,7 +8,7 @@
 use crate::calibrate::Save;
 use crate::cp_store::{Json, first_str};
 use crate::spoolman::{self, Db, Filament};
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -263,7 +263,7 @@ impl Compare {
                     }
                 });
                 if let Some(e) = &self.error {
-                    ui.colored_label(Color32::from_rgb(0xd9, 0x8a, 0x2b), e);
+                    ui.colored_label(crate::theme::amber(ui), e);
                 }
                 ui.separator();
                 ui.horizontal_top(|ui| {

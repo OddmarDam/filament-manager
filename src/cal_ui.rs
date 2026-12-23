@@ -3,10 +3,8 @@
 use crate::calibrate::Save;
 use crate::calibration::{self, Entry, Input, Log, ORDER, Step};
 use crate::cp_store::CpStore;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 
-const RED: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
-const GREEN: Color32 = Color32::from_rgb(0x4c, 0xa8, 0x6a);
 
 pub struct Helper {
     pub preset: String,
@@ -167,7 +165,7 @@ impl Helper {
             }
         });
         let Some(cur) = calibration::current(store, &self.preset) else {
-            ui.colored_label(RED, "Pick one of your filament presets.");
+            ui.colored_label(crate::theme::red(ui), "Pick one of your filament presets.");
             return None;
         };
         ui.weak(format!(
@@ -265,20 +263,20 @@ impl Helper {
                 let res = calibration::result(self.step, &cur, &input);
                 match &res {
                     Ok((_, summary)) => {
-                        ui.label(RichText::new(format!("→ {summary}")).color(GREEN));
+                        ui.label(RichText::new(format!("→ {summary}")).color(crate::theme::green(ui)));
                     }
                     Err(e) => {
-                        ui.colored_label(RED, e.to_string());
+                        ui.colored_label(crate::theme::red(ui), e.to_string());
                     }
                 }
                 let mut push = self.push && !printing;
-                if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Update on printer list).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
+                if crate::ui_util::gated(ui, &[(printing, "The printer is printing; update its list after the print (Actions ▾ → Update).")], egui::Checkbox::new(&mut push, "Also update the printer's filament list (touchscreen restarts ~30 s)")).changed() {
                     self.push = push;
                 }
                 ui.horizontal(|ui| {
                     let invalid = res.as_ref().err().map(|e| format!("{e:#}"));
                     let blocked = [(self.working, "Saving…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
-                    if crate::ui_util::gated(ui, &blocked, egui::Button::new("Save to the preset")).clicked() {
+                    if crate::ui_util::gated(ui, &blocked, crate::theme::primary(ui, "Save to the preset")).clicked() {
                         let (values, summary) = res.as_ref().unwrap().clone();
                         self.pending = Some(Entry {
                             step: self.step,
@@ -297,10 +295,10 @@ impl Helper {
                     }
                 });
                 if let Some(d) = &self.done {
-                    ui.colored_label(GREEN, d);
+                    ui.colored_label(crate::theme::green(ui), d);
                 }
                 if let Some(e) = &self.error {
-                    ui.colored_label(RED, e);
+                    ui.colored_label(crate::theme::red(ui), e);
                 }
               });
             });

@@ -203,14 +203,21 @@ pub fn preset_json(store: &CpStore, d: &Draft) -> Result<(Json, String)> {
     Ok((out, base_id))
 }
 
+/// The name is also the file name, on every computer that shares the presets. On Windows a `:`
+/// would even hide the preset inside another file.
+fn check_file_name(name: &str) -> Result<()> {
+    match name.chars().find(|c| r#"/\:*?"<>|"#.contains(*c) || c.is_control()) {
+        Some(c) => Err(anyhow!("the name can't contain {c}")),
+        None => Ok(()),
+    }
+}
+
 pub fn validate(store: &CpStore, d: &Draft) -> Result<()> {
     let name = d.name.trim();
     if name.is_empty() {
         return Err(anyhow!("give the preset a name"));
     }
-    if name.contains('/') || name.contains('\\') {
-        return Err(anyhow!("the name can't contain / or \\"));
-    }
+    check_file_name(name)?;
     if store.system.contains_key(name) {
         return Err(anyhow!("a {} system preset already has that name", store.slicer.name()));
     }
@@ -534,9 +541,7 @@ pub fn check_new_name(store: &CpStore, old: &str, new: &str) -> Result<String> {
     if new == old {
         return Err(anyhow!("that is already its name"));
     }
-    if new.contains('/') || new.contains('\\') {
-        return Err(anyhow!("the name can't contain / or \\"));
-    }
+    check_file_name(new)?;
     if store.system.contains_key(new) {
         return Err(anyhow!("a {} system preset already has that name", store.slicer.name()));
     }
@@ -740,6 +745,8 @@ mod rename_tests {
         assert!(check_new_name(&store, "Elegoo PLA", "").is_err());
         assert!(check_new_name(&store, "Elegoo PLA", "Elegoo PLA").is_err());
         assert!(check_new_name(&store, "Elegoo PLA", "a/b").is_err());
+        assert!(check_new_name(&store, "Elegoo PLA", "PLA: red").is_err());
+        assert!(check_new_name(&store, "Elegoo PLA", "PLA+ (red) 50% & co.").is_ok());
         assert!(check_new_name(&store, "Elegoo PLA", "child").is_err(), "another preset, other case");
         assert!(check_new_name(&store, "Elegoo PLA", "Generic PLA @Creality K2 Pro 0.4 nozzle").is_err(), "system preset");
         assert_eq!(check_new_name(&store, "Elegoo PLA", "elegoo pla").unwrap(), "elegoo pla", "case-only change of its own name");
