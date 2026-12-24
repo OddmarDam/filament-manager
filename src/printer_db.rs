@@ -119,17 +119,24 @@ pub fn is_own_id(id: &str) -> bool {
     id.parse::<u32>().is_ok_and(|n| n >= FIRST_OWN_ID)
 }
 
+fn own_id_of(m: &Value) -> Option<u32> {
+    m.pointer("/base/id").and_then(Value::as_str).and_then(|s| s.parse::<u32>().ok()).filter(|&n| n >= FIRST_OWN_ID)
+}
+
+/// The own-brand id of the last (newest) entry whose name matches: of several copies, the one
+/// slots bind to and `prune` keeps.
+fn newest_own_id(db: &Value, matches: impl Fn(&str) -> bool) -> Option<u32> {
+    list(db).iter().filter(|m| m.pointer("/base/name").and_then(Value::as_str).is_some_and(&matches)).filter_map(own_id_of).last()
+}
+
+fn next_free_id(db: &Value) -> u32 {
+    list(db).iter().filter_map(own_id_of).max().map_or(FIRST_OWN_ID, |n| n + 1)
+}
+
 /// Id for an entry with its own brand: the one it already has, else the next free one from
 /// `FIRST_OWN_ID`. Generic entries share their Generic parent's id instead.
 fn own_id(db: &Value, name: &str) -> String {
-    let id_of = |m: &Value| m.pointer("/base/id").and_then(Value::as_str).and_then(|s| s.parse::<u32>().ok());
-    let existing = list(db)
-        .iter()
-        .filter(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(name))
-        .filter_map(id_of)
-        .filter(|&n| n >= FIRST_OWN_ID)
-        .last();
-    let n = existing.unwrap_or_else(|| list(db).iter().filter_map(id_of).filter(|&n| n >= FIRST_OWN_ID).max().map_or(FIRST_OWN_ID, |n| n + 1));
+    let n = newest_own_id(db, |n| n == name).unwrap_or_else(|| next_free_id(db));
     format!("{n:05}")
 }
 
@@ -358,12 +365,7 @@ pub fn add_filament_replacing(host: &str, store: &CpStore, preset_name: &str, di
     let mut db = read(host)?;
     let replaces: Vec<String> = replaces.iter().filter(|n| n.as_str() != display_name).cloned().collect();
     // A renamed filament keeps its own-brand id, so its refill group stays the same.
-    let old_id = list(&db)
-        .iter()
-        .filter(|m| m.pointer("/base/name").and_then(Value::as_str).is_some_and(|n| replaces.iter().any(|r| r == n)))
-        .filter_map(|m| m.pointer("/base/id").and_then(Value::as_str))
-        .find(|id| id.parse::<u32>().is_ok_and(|n| n >= FIRST_OWN_ID))
-        .map(String::from);
+    let old_id = newest_own_id(&db, |n| replaces.iter().any(|r| r == n)).map(|n| format!("{n:05}"));
     let removed = prune(&mut db, &replaces, &[]);
     // Keep the name the printer already uses for this preset (older entries carry the full name).
     let has = |n: &str| list(&db).iter().any(|m| m.pointer("/base/name").and_then(Value::as_str) == Some(n));
@@ -639,6 +641,8 @@ mod tests {
         let entry = |id: &str, pa: &str| json!({"base": {"name": "Mine", "brand": "X", "meterialType": "PLA", "id": id}, "kvParam": {"pressure_advance": pa}});
         let mut db = json!({"result": {"list": [entry("95001", "0.01"), entry("95002", "0.02")]}});
         assert_eq!(own_id(&db, "Mine"), "95002", "the newest copy's id");
+        assert_eq!(newest_own_id(&db, |n| n == "Mine"), Some(95002), "a rename keeps the same one");
+        assert_eq!(own_id(&db, "Another"), "95003");
         assert!(upsert(&mut db, entry("95002", "0.05")));
         assert_eq!(prune(&mut db, &[], &["Mine".into()]), 1);
         assert_eq!(list(&db).len(), 1);

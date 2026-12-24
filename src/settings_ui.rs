@@ -45,10 +45,15 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// The Settings window's id (screenshot mode crops to it).
+pub fn window_id() -> egui::Id {
+    egui::Id::unique("settings-window")
+}
+
 impl SettingsWin {
     pub fn show(&mut self, ctx: &egui::Context, open: &mut bool, s: &mut Settings, c: Ctx) -> Outcome {
         let mut out = Outcome::default();
-        egui::Window::new("Settings").open(open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new("Settings").id(window_id()).open(open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
             egui::Grid::new("settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label(crate::theme::bold("Printer").size(15.0));
                 ui.end_row();

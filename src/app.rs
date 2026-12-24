@@ -500,7 +500,7 @@ impl eframe::App for App {
                     self.tidy = Some(Tidy::new(&self.host));
                 }
                 if let Some(u) = &self.updater.available {
-                    let b = egui::Button::new(RichText::new(format!("⬆ {} available", u.version)).color(Color32::WHITE)).fill(Color32::from_rgb(0x1b, 0x7a, 0x45));
+                    let b = theme::positive(ui, format!("⬆ {} available", u.version));
                     if ui.add(b).on_hover_text("A newer version is out: see what changed and install it").clicked() {
                         self.updater.open = true;
                     }
@@ -2352,7 +2352,7 @@ fn print_status_ui(ui: &mut egui::Ui, st: &crate::printer::PrintStatus) {
             if let Some((l, t)) = st.layer {
                 text += &format!(" · layer {l}/{t}");
             }
-            theme::level(ui, (p / 100.0) as f32);
+            theme::progress(ui, (p / 100.0) as f32);
             ui.label(text);
         }
         if let Some(left) = st.left_s {

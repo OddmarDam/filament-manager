@@ -46,6 +46,7 @@ struct Palette {
     strong: Color32,
     weak: Color32,
     accent: Color32,
+    positive: Color32,
     select: Color32,
     select_text: Color32,
     red: Color32,
@@ -70,6 +71,7 @@ const DARK: Palette = Palette {
     strong: rgb(0xf2f4f8),
     weak: rgb(0x8c94a3),
     accent: rgb(0x2f6fed),
+    positive: rgb(0x1b7a45),
     select: rgb(0x23406f),
     select_text: rgb(0xe3edff),
     red: rgb(0xf47a75),
@@ -90,6 +92,7 @@ const LIGHT: Palette = Palette {
     strong: rgb(0x12151b),
     weak: rgb(0x646c7b),
     accent: rgb(0x2563eb),
+    positive: rgb(0x1b7a45),
     select: rgb(0xd6e4ff),
     select_text: rgb(0x12397f),
     red: rgb(0xa92620),
@@ -202,6 +205,11 @@ pub fn primary(ui: &Ui, text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(accent(ui)).stroke(Stroke::NONE)
 }
 
+/// A button for good news, e.g. an update that is ready.
+pub fn positive(ui: &Ui, text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(palette(ui).positive).stroke(Stroke::NONE)
+}
+
 /// A raised, rounded box.
 pub fn card(ui: &Ui) -> Frame {
     let p = palette(ui);
@@ -261,10 +269,20 @@ pub fn banner(ui: &mut Ui, text: &str, c: Color32, closable: bool) -> bool {
     .inner
 }
 
-/// A thin level bar as wide as the space it's in; amber when nearly empty.
+/// How much is left on a spool: a thin bar, amber when nearly empty.
 pub fn level(ui: &mut Ui, fraction: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), egui::Sense::hover());
     let c = if fraction < 0.2 { amber(ui) } else { accent(ui) };
+    thin_bar(ui, fraction, c);
+}
+
+/// How far along something is.
+pub fn progress(ui: &mut Ui, fraction: f32) {
+    let c = accent(ui);
+    thin_bar(ui, fraction, c);
+}
+
+fn thin_bar(ui: &mut Ui, fraction: f32, c: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 2.0, palette(ui).border);
     let filled = egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
     ui.painter().rect_filled(filled, 2.0, c);
@@ -297,6 +315,7 @@ mod tests {
             }
             assert!(contrast(p.select_text, p.select) >= 4.5, "{name}: selection");
             assert!(contrast(Color32::WHITE, p.accent) >= 4.5, "{name}: primary button");
+            assert!(contrast(Color32::WHITE, p.positive) >= 4.5, "{name}: positive button");
         }
     }
 }

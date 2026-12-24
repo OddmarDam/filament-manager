@@ -98,7 +98,12 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
             println!("Deleted preset \"{name}\"; backup in {}", b.display());
             if args.iter().any(|a| a == "--printer") {
                 let snap = printer::fetch(&host)?;
-                let names: std::collections::BTreeSet<String> = snap.materials.iter().filter(|m| model::same_name(name, &m.name)).map(|m| m.name.clone()).collect();
+                // `store` was read before the delete, so its row still has the printer's entries.
+                let nozzle = model::nozzle_of(&settings.machine).unwrap_or_else(|| "0.4".into());
+                let rows = model::build(&model::Inputs { store: &store, cloud: None, printer: Some(&snap), nozzle: &nozzle });
+                let row = rows.iter().find(|r| r.local.is_some_and(|i| store.user[i].name == *name));
+                let names: std::collections::BTreeSet<String> =
+                    row.map(|r| model::printer_entries(&snap, r).iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
                 println!("{}", printer_db::clean_list(&host, &names.into_iter().collect::<Vec<_>>(), &[])?);
             }
         }

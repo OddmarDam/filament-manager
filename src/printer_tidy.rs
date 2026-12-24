@@ -112,9 +112,17 @@ fn emptied(host: &str, dirs: std::collections::BTreeSet<String>) -> Vec<String> 
             // printer unpacks a sliced project into (".Name_gcode.3mf") those are its own leftovers.
             let unpacked = d.starts_with('.') && d.ends_with(".3mf");
             unpacked || moonraker(host, &format!("/server/files/directory?path=gcodes/{}", urlencode(d)))
-                .is_ok_and(|v| v.pointer("/result/files").and_then(Value::as_array).is_some_and(Vec::is_empty))
+                .is_ok_and(|v| nothing_in(&v))
         })
         .collect()
+}
+
+/// Whether a Moonraker folder listing shows no files and no subfolders (`.thumbs` doesn't count:
+/// Moonraker makes it for print previews). A listing without these fields counts as not empty.
+fn nothing_in(listing: &Value) -> bool {
+    let get = |k: &str| listing.pointer(k).and_then(Value::as_array);
+    let (Some(files), Some(dirs)) = (get("/result/files"), get("/result/dirs")) else { return false };
+    files.is_empty() && dirs.iter().all(|d| d["dirname"].as_str() == Some(".thumbs"))
 }
 
 /// Whether one of `paths` lies in folder `dir` or below it.
@@ -124,6 +132,17 @@ fn holds_any(dir: &str, paths: &[&str]) -> bool {
 
 #[cfg(test)]
 mod folder_tests {
+    #[test]
+    fn folder_with_a_subfolder_is_not_empty() {
+        use serde_json::json;
+        let l = |files, dirs| json!({"result": {"files": files, "dirs": dirs}});
+        assert!(super::nothing_in(&l(json!([]), json!([]))));
+        assert!(super::nothing_in(&l(json!([]), json!([{"dirname": ".thumbs"}]))));
+        assert!(!super::nothing_in(&l(json!([]), json!([{"dirname": "stl"}]))));
+        assert!(!super::nothing_in(&l(json!([{"filename": "hull.stl"}]), json!([]))));
+        assert!(!super::nothing_in(&json!({"error": {"code": 404}})));
+    }
+
     #[test]
     fn folder_with_kept_files_stays() {
         let left = ["parts/new.gcode", "boat/sub/a.gcode", "partsbox.gcode"];

@@ -86,7 +86,7 @@ impl App {
             }
         }
         if shot == Shot::Settings {
-            if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("Settings"))) {
+            if let Some(r) = ctx.memory(|m| m.area_rect(crate::settings_ui::window_id())) {
                 ctx.data_mut(|m| m.insert_temp(crop_id(), r));
             }
         }
