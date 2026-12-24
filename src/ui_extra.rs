@@ -138,10 +138,13 @@ pub struct Spools {
     pub loading_slot: bool,
 }
 
+/// Where the spool on the external holder is.
+const HOLDER: &str = "Spool holder";
+
 /// "CFS A" for slot 0 of the CFS, "Spool holder" for the external one.
 pub fn slot_location(slot: &crate::printer::Slot) -> String {
     if slot.external {
-        return "Spool holder".into();
+        return HOLDER.into();
     }
     format!("CFS {}", (b'A' + slot.slot as u8) as char)
 }
@@ -383,6 +386,8 @@ impl Spools {
         }
         let mut changed = false;
         let mut remove = None;
+        let places = locations(printer);
+        let taken: Vec<(String, u32)> = self.inv.spools.iter().filter(|s| !s.empty).map(|s| (s.location.clone(), s.id)).collect();
         use egui_extras::{Column, TableBuilder};
         TableBuilder::new(ui)
             .id_salt("spool-table")
@@ -391,7 +396,7 @@ impl Spools {
             .column(Column::exact(26.0)) // colour
             .column(Column::exact(28.0)) // #
             .column(Column::remainder().at_least(230.0).clip(true)) // filament
-            .column(Column::exact(130.0)) // where
+            .column(Column::exact(150.0)) // where
             .column(Column::exact(130.0)) // left
             .column(Column::exact(100.0)) // bar
             .column(Column::exact(200.0)) // weigh
@@ -431,9 +436,26 @@ impl Spools {
                     });
                     row.col(|ui| {
                         ui.vertical(|ui| {
-                            if ui.add(egui::TextEdit::singleline(&mut s.location).desired_width(110.0)).lost_focus() {
-                                changed = true;
-                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if ui.add(egui::TextEdit::singleline(&mut s.location).desired_width(96.0)).lost_focus() {
+                                    changed = true;
+                                }
+                                ui.menu_button("▾", |ui| {
+                                    for p in &places {
+                                        let others: Vec<String> =
+                                            taken.iter().filter(|(l, i)| l == p && *i != id && (p.starts_with("CFS ") || p == HOLDER)).map(|(_, i)| format!("#{i}")).collect();
+                                        let text = if others.is_empty() { p.clone() } else { format!("{p}  (spool {})", others.join(", ")) };
+                                        if ui.selectable_label(s.location == *p, text).clicked() {
+                                            s.location = p.clone();
+                                            changed = true;
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Where the spool is. Only noted here; nothing is sent to the printer.");
+                            });
                             if let Some(l) = &in_slot {
                                 ui.small(format!("same name as slot {l}"));
                             }
@@ -473,15 +495,18 @@ impl Spools {
                         });
                     });
                     row.col(|ui| {
-                        let loaded: Vec<crate::printer::Slot> =
-                            printer.map(|p| p.slots.iter().filter(|sl| sl.loaded).cloned().collect()).unwrap_or_default();
+                        let slots: &[crate::printer::Slot] = printer.map(|p| p.slots.as_slice()).unwrap_or_default();
                         let printing = crate::printer::is_busy(printer.and_then(|p| p.print_state.as_deref()));
                         let r = ui.add_enabled_ui(!self.loading_slot && !s.empty && !printing, |ui| {
                             egui::ComboBox::from_id_salt(("to-slot", id)).selected_text("To slot").width(70.0).show_ui(ui, |ui| {
-                                if loaded.is_empty() {
-                                    ui.weak("no loaded slots (insert the spool in the CFS first)");
+                                if slots.is_empty() {
+                                    ui.weak(if printer.is_some() { "no CFS connected" } else { "printer not loaded" });
                                 }
-                                for sl in &loaded {
+                                for sl in slots {
+                                    if !sl.loaded {
+                                        ui.add_enabled(false, egui::Button::selectable(false, format!("{}  (empty: insert the spool first)", slot_location(sl))));
+                                        continue;
+                                    }
                                     let now = if sl.name.is_empty() { "unknown".to_string() } else { sl.name.clone() };
                                     if ui.selectable_label(false, format!("{}  (now: {now})", slot_location(sl))).clicked() {
                                         self.load_request = Some((id, sl.clone()));
@@ -532,7 +557,7 @@ fn locations(printer: Option<&PrinterSnapshot>) -> Vec<String> {
     let mut v: Vec<String> = printer
         .map(|p| p.slots.iter().map(|s| format!("CFS {}", (b'A' + s.slot as u8) as char)).collect())
         .unwrap_or_default();
-    v.extend(["Shelf".to_string(), "Dry box".to_string()]);
+    v.extend([HOLDER.to_string(), "Shelf".to_string(), "Dry box".to_string()]);
     v
 }
 

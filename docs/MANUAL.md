@@ -143,7 +143,10 @@ Click **Spools** in the top bar.
 - **＋ Add spool** for each spool you own, with the preset it prints with, its weight and price.
 - **Weigh on scale**: put the spool on a kitchen scale, type the weight and click **Set**. The app
   takes off the empty spool's weight and shows what's left.
-- **To slot** loads the spool into a CFS slot (sets the slot from its preset).
+- **Where**: note where the spool is; type it or pick it with **▾**. Nothing is sent to the printer.
+  With a CFS slot here, that slot's card in the main window shows how much is left (as last weighed).
+- **To slot** sets a CFS slot on the printer to this spool's preset and colour, and notes it under
+  **Where**. The spool has to be in the slot already; empty slots are greyed out.
 - **Used up** hides it; tick **show used-up spools** to see those again.
 
 ## Cleaning up the printer's filament list
