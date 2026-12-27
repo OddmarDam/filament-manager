@@ -47,6 +47,8 @@ pub struct App {
     only_issues: bool,
     editor: Option<Editor>,
     write_rx: Option<Receiver<Result<(Slot, std::path::PathBuf), String>>>,
+    /// The slot change under way also puts the filament on the printer's list first.
+    adding: bool,
     notice: Option<String>,
     /// Why the last job failed, until dismissed or the next one starts. (`errors` is about the
     /// last refresh, and a refresh follows every job.)
@@ -186,6 +188,7 @@ impl App {
             only_issues: false,
             editor: None,
             write_rx: None,
+            adding: false,
             notice: None,
             job_error: None,
             wizard: None,
@@ -539,7 +542,7 @@ impl eframe::App for App {
                         if !dups.is_empty() {
                             let extra = dups.iter().map(|n| p.materials.iter().filter(|m| &m.name == n).count() - 1).sum::<usize>();
                             let confirm_id = egui::Id::NULL.with("confirm-dedupe");
-                            let busy = (self.job_rx.is_some(), BUSY);
+                            let busy = (self.changing(), BUSY);
                             let printing = (crate::printer::is_busy(p.print_state.as_deref()), PRINTING);
                             let label = format!("Remove {extra} duplicate{}…", if extra == 1 { "" } else { "s" });
                             if gated(ui, &[busy, printing], egui::Button::new(label))
@@ -579,7 +582,7 @@ impl eframe::App for App {
                         let store = &d.store;
                         if !gone.is_empty() {
                             let confirm_id = egui::Id::NULL.with("confirm-restore");
-                            let busy = (self.job_rx.is_some(), BUSY);
+                            let busy = (self.changing(), BUSY);
                             let printing = (crate::printer::is_busy(p.print_state.as_deref()), PRINTING);
                             let label = format!("⚠ {} filament{} gone from the printer…", gone.len(), if gone.len() == 1 { "" } else { "s" });
                             if ui
@@ -836,7 +839,7 @@ impl App {
         if !ui.ctx().data(|m| m.get_temp::<bool>(confirm_id)).unwrap_or(false) {
             return None;
         }
-        let busy = (self.job_rx.is_some(), BUSY);
+        let busy = (self.changing(), BUSY);
         let printing = (self.printing(), PRINTING);
         let no_host = (self.host.trim().is_empty(), "Enter the printer's address (Printer, in the top bar) first.");
         let mut job = None;
@@ -1103,6 +1106,11 @@ impl App {
 }
 
 /// Rebuild the draft from the chosen preset and colour (overwrites manual edits).
+/// The slot window's id: the same for every slot, so screenshot mode can find it.
+pub fn slot_window_id() -> egui::Id {
+    egui::Id::unique("slot-window")
+}
+
 fn recompute(ed: &mut Editor, d: &Loaded) {
     ed.error = None;
     let (Some(name), Some(snap)) = (&ed.preset, &d.printer) else {
@@ -1126,10 +1134,16 @@ fn recompute(ed: &mut Editor, d: &Loaded) {
 }
 
 impl App {
+    /// A change to the presets or the printer's list is being written.
+    fn changing(&self) -> bool {
+        self.job_rx.is_some() || (self.adding && self.write_rx.is_some())
+    }
+
     fn receive_write(&mut self) {
         let Some(rx) = &self.write_rx else { return };
         let Ok(res) = rx.try_recv() else { return };
         self.write_rx = None;
+        let added = std::mem::take(&mut self.adding);
         match res {
             Ok((slot, log)) => {
                 self.notice = Some(format!(
@@ -1139,6 +1153,12 @@ impl App {
                     slot.color,
                     log.display()
                 ));
+                let listed = |d: &Loaded| d.printer.as_ref().is_none_or(|p| p.materials.iter().any(|m| m.name == slot.name));
+                if !added && !self.data.as_ref().is_none_or(listed) {
+                    if let Some(n) = &mut self.notice {
+                        *n += &format!(". It isn't on the printer's filament list, so the printer sees it as generic {}: click Edit on the slot to add it.", slot.material_type);
+                    }
+                }
                 self.editor = None;
                 if let Some((id, loc)) = self.pending_load.take() {
                     match &mut self.spools {
@@ -1169,6 +1189,10 @@ impl App {
                     ed.error = Some(e.clone());
                 }
                 self.errors.push(e);
+                if added {
+                    // The filament may be on the list by now.
+                    self.refresh();
+                }
             }
         }
     }
@@ -1176,7 +1200,17 @@ impl App {
     fn editor_window(&mut self, ctx: &egui::Context) {
         let printer_name = self.machine();
         let (Some(ed), Some(d)) = (self.editor.as_mut(), self.data.as_ref()) else { return };
-        let writing = self.write_rx.is_some();
+        let (writing, adding) = (self.write_rx.is_some(), self.adding);
+        let job = self.job_rx.is_some();
+        if ed.binding == Some(Binding::Custom) && !writing {
+            // Added from elsewhere (or by a try that then failed) since the preset was picked.
+            let known = |n: &String| d.printer.as_ref().is_some_and(|p| p.materials.iter().any(|m| m.name == *n || m.name == slot_edit::display_name(n)));
+            if ed.preset.as_ref().is_some_and(known) {
+                let error = ed.error.take();
+                recompute(ed, d);
+                ed.error = ed.error.take().or(error);
+            }
+        }
         if writing {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -1188,8 +1222,10 @@ impl App {
         let mut open = true;
         let mut cancel = false;
         let mut send: Option<SlotWrite> = None;
+        let mut add_first: Option<String> = None;
 
         egui::Window::new(format!("Slot {}", ed.slot.label()))
+            .id(slot_window_id())
             .open(&mut open)
             .collapsible(false)
             .default_width(480.0)
@@ -1198,7 +1234,11 @@ impl App {
                     ui.label("Now:");
                     swatch(ui, hex_color(&ed.slot.color));
                     ui.label(if ed.slot.name.is_empty() { "(unknown)" } else { &ed.slot.name });
-                    ui.weak(format!("{} · base {}", ed.slot.material_type, ed.slot.rfid));
+                    if ed.slot.rfid.trim_start_matches('0').is_empty() {
+                        ui.weak(format!("{} · generic, not linked to the printer's list", ed.slot.material_type));
+                    } else {
+                        ui.weak(format!("{} · base {}", ed.slot.material_type, ed.slot.rfid));
+                    }
                 });
                 ui.separator();
 
@@ -1277,12 +1317,19 @@ impl App {
                             ui.small("The printer knows this name, so the slot gets a real material id.");
                         }
                         Some(Binding::Custom) => {
-                            ui.small(format!(
-                                "The printer doesn't know this name. The slot is bound to Generic {} ({}) and reports material id 0. \
-                                 Creality Print still maps it by type and colour. Its slot editor can't show the name, \
-                                 so pressing OK there overwrites it.",
-                                w.material_type, w.rfid
-                            ));
+                            ui.add_space(4.0);
+                            theme::banner(
+                                ui,
+                                &format!(
+                                    "\"{}\" isn't on the printer's filament list yet. Without it the printer shows this slot as generic {}, and {} may pick another filament for it.",
+                                    w.name,
+                                    w.material_type,
+                                    d.store.slicer.name()
+                                ),
+                                sev_color(ui, Severity::Warn),
+                                false,
+                            );
+                            ui.add_space(4.0);
                         }
                         None => {}
                     }
@@ -1344,15 +1391,45 @@ impl App {
                         Some(Ok(())) => None,
                     };
                     let blocked = [(writing, "Writing…"), (feeding, "This slot is feeding the print."), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
-                    if gated(ui, &blocked, theme::primary(ui, "Write to slot")).clicked() {
-                        send = ed.draft.clone();
+                    // A user preset the printer doesn't have: offer to add it in the same go.
+                    let missing = ed.preset.clone().filter(|n| ed.binding == Some(Binding::Custom) && d.store.user.iter().any(|p| p.name == *n));
+                    match (&missing, &ed.draft) {
+                        (Some(preset), Some(w)) => {
+                            let renamed = w.name != slot_edit::display_name(preset);
+                            let mut why = vec![
+                                (printing, PRINTING),
+                                (job, BUSY),
+                                (renamed, "The name on the printer has to be the preset's name to add it. Pick the preset again to put it back."),
+                            ];
+                            why.splice(0..0, blocked);
+                            if gated(ui, &why, theme::primary(ui, "Add to printer and write to slot"))
+                                .on_hover_text("Puts the filament on the printer's list over SSH, then sets the slot. The touchscreen restarts for about half a minute.")
+                                .clicked()
+                            {
+                                send = ed.draft.clone();
+                                add_first = missing.clone();
+                            }
+                            if gated(ui, &blocked, egui::Button::new(format!("Write as generic {}", w.material_type)))
+                                .on_hover_text("Only sets the slot. The filament stays off the printer's list.")
+                                .clicked()
+                            {
+                                send = ed.draft.clone();
+                            }
+                        }
+                        _ => {
+                            if gated(ui, &blocked, theme::primary(ui, "Write to slot")).clicked() {
+                                send = ed.draft.clone();
+                            }
+                        }
                     }
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
                     if writing {
                         ui.spinner();
-                        ui.label("writing…");
+                        if !adding {
+                            ui.label("writing…");
+                        }
                     }
                     if let Some(w) = &ed.draft {
                         if let Err(e) = w.validate() {
@@ -1360,15 +1437,28 @@ impl App {
                         }
                     }
                 });
+                if writing && adding {
+                    ui.label("Adding it to the printer, then setting the slot. The touchscreen restarts; this takes about a minute.");
+                }
             });
 
         if let Some(w) = send {
             ed.error = None;
+            self.adding = add_first.is_some();
             let host = self.host.clone();
+            let (slicer, root) = (d.store.slicer, d.store.root.clone());
             let (tx, rx) = channel();
             std::thread::spawn(move || {
-                let res = printer::write_slot(&host, &w)
-                    .and_then(|(before, after)| slot_edit::log_change(&host, before.as_ref(), &w, &after).map(|p| (after, p)))
+                let write = || match &add_first {
+                    None => printer::write_slot(&host, &w).map(|(before, after)| (w.clone(), before, after)),
+                    Some(name) => {
+                        let store = CpStore::open(slicer, &root)?;
+                        let p = store.find(name).ok_or_else(|| anyhow::anyhow!("no preset {name}"))?;
+                        slot_edit::add_and_write(&host, &store, p, &w)
+                    }
+                };
+                let res = write()
+                    .and_then(|(sent, before, after)| slot_edit::log_change(&host, before.as_ref(), &sent, &after).map(|p| (after, p)))
                     .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(res);
             });
@@ -1434,6 +1524,8 @@ impl App {
                         Ok(m) => msg += &format!(" {m}"),
                         Err(e) => msg += &format!(" Printer list NOT updated: {e:#}"),
                     }
+                } else {
+                    msg += " It isn't on the printer's filament list yet; Edit on a CFS slot can add it.";
                 }
                 Ok(msg)
             };
@@ -1682,7 +1774,7 @@ impl App {
         if r.conflicts.is_empty() {
             return;
         }
-        let busy = self.job_rx.is_some() || self.rx.is_some();
+        let busy = self.changing() || self.rx.is_some();
         let close_first = format!("Close {} first: it would write its own copy back when it closes.", self.settings.slicer.name());
         let slicer_open = self.slicer_open;
         let mut open = true;
@@ -2016,7 +2108,7 @@ impl App {
                 self.refresh();
             }
         }
-        let busy = self.job_rx.is_some();
+        let busy = self.changing();
         let printing = self.printing();
         let nozzle = self.nozzle();
         if let (Some(h), Some(d)) = (&mut self.calib, &self.data) {

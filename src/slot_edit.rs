@@ -27,8 +27,9 @@ pub fn generic_id(snap: &PrinterSnapshot, material_type: &str) -> Option<String>
 pub enum Binding {
     /// The printer already knows this name; it resolves to a real material id.
     Known,
-    /// Custom name on the Generic base for its type; the printer reports material id 0, which
-    /// Creality Print still maps by type and colour (tested 2026-11-28 with a cube on slot B).
+    /// Not on the printer's list: a custom name on the Generic base for its type. The printer
+    /// reports material id 0 and calls it generic. Creality Print mapped that by type and colour on
+    /// 2026-11-28, but showed a PETG slot as Hyper PLA on 2026-12-27.
     Custom,
 }
 
@@ -92,6 +93,35 @@ pub fn from_preset(
         }
     };
     Ok((w, binding))
+}
+
+/// Put `preset` on the printer's filament list, then set the slot to it: `w` (made while the
+/// printer didn't know the filament) with the material id and brand it has now. Returns what was
+/// sent, and the slot before and after.
+pub fn add_and_write(host: &str, store: &CpStore, preset: &Preset, w: &SlotWrite) -> Result<(SlotWrite, Option<Slot>, Slot)> {
+    let color = first_str(store.resolve(preset).get("default_filament_colour")).filter(|c| c.len() == 7).unwrap_or_else(|| "#000000".into());
+    crate::printer_db::add_filament(host, store, &preset.name, &display_name(&preset.name), &color)?;
+    // The list is back before the CFS is: try for a minute.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let res = crate::printer::fetch(host).and_then(|snap| {
+            let slot = snap.slots.iter().find(|s| s.box_id == w.box_id && s.slot == w.slot).ok_or_else(|| anyhow!("slot {} not found", w.label()))?;
+            let (known, binding) = from_preset(store, preset, &snap, slot, &w.color)?;
+            if binding != Binding::Known {
+                return Err(anyhow!("the printer doesn't list \"{}\" yet", w.name));
+            }
+            let send = SlotWrite { min_temp: w.min_temp, max_temp: w.max_temp, pressure: w.pressure, ..known };
+            let (before, after) = crate::printer::write_slot(host, &send)?;
+            Ok((send, before, after))
+        });
+        match res {
+            Ok(r) => return Ok(r),
+            Err(e) if std::time::Instant::now() > deadline => {
+                return Err(e.context(format!("\"{}\" is on the printer's list now, but slot {} was not set; try Write to slot again", w.name, w.label())));
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_secs(3)),
+        }
+    }
 }
 
 /// Append one line per slot change to `~/.local/share/filament-manager/slot-log.jsonl`.
@@ -176,5 +206,25 @@ mod tests {
         assert_eq!(generic_id(&snap, "PLA").as_deref(), Some("00001"));
         assert_eq!(generic_id(&snap, "PETG").as_deref(), Some("00003"));
         assert_eq!(generic_id(&snap, "NOPE"), None);
+    }
+
+    /// `XDG_DATA_HOME=$(mktemp -d) FM_SIMULATE_TEST=<copy of a simulation folder> cargo test add_then -- --ignored`
+    #[test]
+    #[ignore = "needs FM_SIMULATE_TEST=<copy of a simulation folder>; changes it"]
+    fn simulated_add_then_write() {
+        let dir = std::env::var("FM_SIMULATE_TEST").unwrap();
+        unsafe { std::env::set_var("FM_SIMULATE", &dir) };
+        let (store, _) = setup();
+        let p = store.user.iter().find(|p| p.name == "Elegoo PLA").unwrap();
+        let snap = crate::printer::fetch("sim").unwrap();
+        let slot = snap.slots.iter().find(|s| s.loaded && !s.external).unwrap();
+        let (mut w, b) = from_preset(&store, p, &snap, slot, "#12ab34").unwrap();
+        assert_eq!(b, Binding::Custom, "the simulated printer must not have it yet");
+        w.max_temp = 233.0;
+        let (sent, before, after) = add_and_write("sim", &store, p, &w).unwrap();
+        assert_eq!(before.unwrap().name, slot.name);
+        assert!(sent.rfid.parse::<u32>().unwrap() >= 95000 && sent.vendor != "Generic", "{sent:?}");
+        assert_eq!((after.name.as_str(), after.color.as_str(), after.rfid.as_str()), ("Elegoo PLA", "#12ab34", sent.rfid.as_str()));
+        assert_eq!(after.max_temp, 233.0, "values changed in the window are kept");
     }
 }

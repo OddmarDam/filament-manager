@@ -122,7 +122,7 @@ pub fn act_menu(ui: &mut egui::Ui, acts: &[Act], slicer: Slicer) -> Option<usize
 impl App {
     /// Everything that can be done with row `r` now.
     pub(super) fn actions(&self, d: &Loaded, r: &Row) -> Vec<Act> {
-        let busy = (self.job_rx.is_some(), BUSY);
+        let busy = (self.changing(), BUSY);
         let printing = (self.printing(), PRINTING);
         let no_host = (self.host.trim().is_empty(), NO_HOST);
         let no_printer = (d.printer.is_none(), NO_PRINTER);
@@ -193,7 +193,7 @@ impl App {
         let printer_id = id.with("printer");
         let cloud_id = id.with("cloud");
         let mut text = ui.ctx().data(|m| m.get_temp::<String>(text_id)).unwrap_or_else(|| p.name.clone());
-        let busy = (self.job_rx.is_some(), BUSY);
+        let busy = (self.changing(), BUSY);
         let printing = (self.printing(), PRINTING);
         let no_host = (self.host.trim().is_empty(), NO_HOST);
         let no_printer = (d.printer.is_none(), NO_PRINTER);

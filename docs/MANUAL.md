@@ -101,6 +101,13 @@ Third-party spools have no RFID tag, so the CFS doesn't know what's in them.
 2. Pick the preset. Name, colour, temperatures and pressure advance are filled in from it.
 3. Adjust the colour if needed and click **Write to slot**.
 
+If the filament isn't on the printer's own list yet, the window says so and the button is **Add to
+printer and write to slot**: it does both, and the touchscreen restarts once (about a minute in all).
+It can't be done during a print. **Write as generic …** only sets the slot; the printer then shows it
+as a generic filament, and the slicer may pick another filament for it.
+
+![Slot](screenshots/slot.png)
+
 ### Adding a spare during a print
 
 The printer's touchscreen won't change slots during a print, but the app can change every slot

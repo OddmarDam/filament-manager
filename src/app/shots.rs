@@ -13,16 +13,18 @@ enum Shot {
     Main,
     Menu,
     Rename,
+    Slot,
     NewFilament,
     Calibrate,
     Spools,
     Settings,
 }
 
-const SHOTS: [(&str, Shot); 7] = [
+const SHOTS: [(&str, Shot); 8] = [
     ("main", Shot::Main),
     ("menu", Shot::Menu),
     ("rename", Shot::Rename),
+    ("slot", Shot::Slot),
     ("new-filament", Shot::NewFilament),
     ("calibrate", Shot::Calibrate),
     ("spools", Shot::Spools),
@@ -90,6 +92,11 @@ impl App {
                 ctx.data_mut(|m| m.insert_temp(crop_id(), r));
             }
         }
+        if shot == Shot::Slot {
+            if let Some(r) = ctx.memory(|m| m.area_rect(super::slot_window_id())) {
+                ctx.data_mut(|m| m.insert_temp(crop_id(), r));
+            }
+        }
         if s.rx.is_none() && ready && s.frames > SETTLE {
             let (tx, rx) = channel();
             let cb = egui::ScreenshotCallback::new(move |img| {
@@ -135,6 +142,20 @@ impl App {
                     m.insert_temp(id.with("text"), format!("{SHOWN} (matte)"));
                 });
             }
+            Shot::Slot => {
+                // A filament that isn't on the printer's list yet.
+                if let Some(d) = &self.data {
+                    let slot = d.printer.as_ref().and_then(|p| p.slots.iter().find(|s| s.slot == 3 && !s.external)).cloned();
+                    if let Some(slot) = slot {
+                        let mut ed = super::Editor::new(slot);
+                        ed.preset = Some("Elegoo PLA Silk Gold".into());
+                        ed.color = [0xd4, 0xaf, 0x37];
+                        ed.hex = super::to_hex(ed.color);
+                        super::recompute(&mut ed, d);
+                        self.editor = Some(ed);
+                    }
+                }
+            }
             Shot::NewFilament => {
                 let mut w = crate::wizard::Wizard::new();
                 w.demo("prusament galaxy petg");
@@ -150,6 +171,7 @@ impl App {
         self.shot_menu = None;
         ctx.data_mut(|m| m.insert_temp(super::actions::ask_id("confirm-rename", SHOWN), false));
         egui::Popup::close_all(ctx);
+        self.editor = None;
         self.wizard = None;
         self.calib = None;
         self.spools = None;
