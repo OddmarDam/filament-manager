@@ -73,6 +73,9 @@ pub struct App {
     state_at: std::time::Instant,
     /// Presets the slicer changed on disk since the last load.
     ext: Vec<crate::watch::Change>,
+    /// The printer the slicer is set to, if known, and the one the user hid the warning for.
+    slicer_machine: Option<String>,
+    hidden_machine: Option<String>,
     show_ext: bool,
     /// The preset selected in the "Changed in …" window.
     ext_sel: usize,
@@ -208,6 +211,8 @@ impl App {
             state_rx: None,
             state_at: std::time::Instant::now(),
             ext: Vec::new(),
+            slicer_machine: None,
+            hidden_machine: None,
             show_ext: false,
             ext_sel: 0,
             watch_at: std::time::Instant::now(),
@@ -322,6 +327,7 @@ impl App {
         let watch_dirs = crate::watch::dirs(&store);
         // An empty snapshot makes the first check compare the files with what was just loaded.
         let colors = rows.iter().map(|r| row_color(&store, printer.as_ref(), r)).collect();
+        self.slicer_machine = store.machine_in_slicer();
         self.data = Some(Loaded { store, cloud, printer, rows, colors, watch_dirs, seen: Default::default() });
     }
 }
@@ -1321,10 +1327,9 @@ impl App {
                             theme::banner(
                                 ui,
                                 &format!(
-                                    "\"{}\" isn't on the printer's filament list yet. Without it the printer shows this slot as generic {}, and {} may pick another filament for it.",
+                                    "\"{}\" isn't on the printer's filament list yet. Without it the printer shows this slot as generic {}.",
                                     w.name,
-                                    w.material_type,
-                                    d.store.slicer.name()
+                                    w.material_type
                                 ),
                                 sev_color(ui, Severity::Warn),
                                 false,
@@ -1872,6 +1877,7 @@ impl App {
             });
             self.running_rx = Some(rx);
         }
+        self.slicer_machine = self.data.as_ref().and_then(|d| d.store.machine_in_slicer());
         // The app's own writes are followed by a reload; don't report them as the slicer's.
         if self.rx.is_some() || self.job_rx.is_some() || self.wizard_rx.is_some() {
             return;
@@ -1924,6 +1930,16 @@ impl App {
         let name = self.settings.slicer.name();
         let cloud_sync = if self.settings.slicer == Slicer::CrealityPrint { self.data.as_ref().and_then(|d| d.store.sync_user_presets) } else { None };
         let shared = crate::shared::folder().is_some();
+        let here = self.machine();
+        if let Some(there) = self.slicer_machine.clone().filter(|m| *m != here && self.hidden_machine.as_ref() != Some(m)) {
+            let text = format!(
+                "{name} is set to {there}, but this app is set to {here}. Your filaments for {here} don't show up in {name} that way, \
+                 and syncing the CFS there picks other filaments. Choose {here} in {name}, or change the printer in ⚙ Settings here."
+            );
+            if theme::banner(ui, &text, sev_color(ui, Severity::Warn), true) {
+                self.hidden_machine = Some(there);
+            }
+        }
         if cloud_sync == Some(false) && !shared && !self.settings.hide_sync_off_note {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(

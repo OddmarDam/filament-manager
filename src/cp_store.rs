@@ -215,6 +215,33 @@ fn sync_flag(v: &Value) -> Option<bool> {
 }
 
 impl CpStore {
+    /// The slicer's own settings file, which holds the printer it is set to.
+    pub fn conf_path(&self) -> PathBuf {
+        self.root.join(match self.slicer {
+            Slicer::CrealityPrint => "Creality.conf",
+            Slicer::Orca => "OrcaSlicer.conf",
+        })
+    }
+
+    /// The system printer preset the slicer is set to at this moment (it saves the choice at once).
+    /// A user's own printer preset stands for the one it inherits from. None if that isn't clear.
+    pub fn machine_in_slicer(&self) -> Option<String> {
+        let conf = read_json(&self.conf_path()).ok()?;
+        let mut m = conf.get("presets")?.get("machine")?.as_str()?.to_string();
+        for _ in 0..5 {
+            if self.machines.contains(&m) {
+                return Some(m);
+            }
+            let file = format!("{m}.json");
+            let user = [self.user_id.as_deref(), Some("default")]
+                .into_iter()
+                .flatten()
+                .find_map(|u| read_json(&self.root.join("user").join(u).join("machine").join(&file)).ok())?;
+            m = user.get("inherits")?.as_str()?.to_string();
+        }
+        None
+    }
+
     /// Load the presets of `slicer` from its config folder `root`.
     pub fn open(slicer: Slicer, root: &Path) -> Result<Self> {
         match slicer {
@@ -368,6 +395,27 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
         let l = s.login.expect("login from user_info.json");
         assert_eq!((l.user_id.as_str(), l.token.as_str()), ("123", "abc"));
+    }
+
+    #[test]
+    fn printer_the_slicer_is_set_to() {
+        let d = std::env::temp_dir().join(format!("fm-machine-test-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("user/42/machine")).unwrap();
+        let (pro, plus) = ("Creality K2 Pro 0.4 nozzle", "Creality K2 Plus 0.4 nozzle");
+        let s = CpStore { root: d.clone(), user_id: Some("42".into()), machines: vec![pro.into(), plus.into()], ..Default::default() };
+        let set = |m: &str| std::fs::write(d.join("Creality.conf"), format!(r#"{{"presets":{{"machine":"{m}"}}}}"#)).unwrap();
+        assert_eq!(s.machine_in_slicer(), None, "no settings file");
+        set(plus);
+        assert_eq!(s.machine_in_slicer().as_deref(), Some(plus));
+        set("My K2");
+        assert_eq!(s.machine_in_slicer(), None, "unknown printer: no guess");
+        std::fs::write(d.join("user/42/machine/My K2.json"), format!(r#"{{"inherits":"{pro}"}}"#)).unwrap();
+        assert_eq!(s.machine_in_slicer().as_deref(), Some(pro), "own copy of a system printer");
+        std::fs::write(d.join("user/42/machine/My K2.json"), r#"{"inherits":"My K2"}"#).unwrap();
+        assert_eq!(s.machine_in_slicer(), None, "a preset that inherits from itself");
+        std::fs::write(d.join("Creality.conf"), r#"{"presets":{"mach"#).unwrap();
+        assert_eq!(s.machine_in_slicer(), None, "half-written file");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     fn fixture_store() -> CpStore {

@@ -28,8 +28,8 @@ pub enum Binding {
     /// The printer already knows this name; it resolves to a real material id.
     Known,
     /// Not on the printer's list: a custom name on the Generic base for its type. The printer
-    /// reports material id 0 and calls it generic. Creality Print mapped that by type and colour on
-    /// 2026-11-28, but showed a PETG slot as Hyper PLA on 2026-12-27.
+    /// reports material id 0 and calls it generic; Creality Print maps that by type and colour
+    /// (tested 2026-11-28 with a cube on slot B).
     Custom,
 }
 

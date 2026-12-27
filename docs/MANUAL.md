@@ -104,7 +104,7 @@ Third-party spools have no RFID tag, so the CFS doesn't know what's in them.
 If the filament isn't on the printer's own list yet, the window says so and the button is **Add to
 printer and write to slot**: it does both, and the touchscreen restarts once (about a minute in all).
 It can't be done during a print. **Write as generic …** only sets the slot; the printer then shows it
-as a generic filament, and the slicer may pick another filament for it.
+as a generic filament.
 
 ![Slot](screenshots/slot.png)
 
@@ -186,6 +186,9 @@ Both can be open at once. The one rule: **the slicer reads its presets only when
 
 - After creating, editing, renaming or deleting a preset here, restart the slicer to see it.
 - Don't edit the same preset in both at the same time: whichever saves last wins.
+- Keep the slicer set to the same printer as this app. Filaments belong to one printer model: with
+  e.g. a K2 Plus chosen in the slicer, filaments for a K2 Pro don't show up there and syncing the CFS
+  picks others. The app shows a warning when the two differ; it goes away when you fix either one.
 - Everything that only talks to the printer (slots, the printer's list, spools) can be done with
   the slicer open.
 
