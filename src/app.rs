@@ -1406,7 +1406,7 @@ impl App {
         let (Some(w), Some(d)) = (self.wizard.as_mut(), self.data.as_ref()) else { return };
         w.printing = printing;
         let mut open = true;
-        let req = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("new-filament"), own_window("New filament", [860.0, 820.0]), |ui, _class| {
+        let req = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("new-filament"), own_window("New filament", [860.0, 820.0]).with_min_inner_size(crate::wizard::MIN_SIZE), |ui, _class| {
             let r = egui::CentralPanel::default().frame(theme::bar(ui, egui::Margin::same(12))).show(ui, |ui| w.ui(ui, &d.store, &printer)).inner;
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 open = false;

@@ -58,9 +58,19 @@ pub struct Wizard {
     demo: Option<String>,
 }
 
+/// The smallest useful window: the list, some of the form, and the bottom part.
+pub const MIN_SIZE: [f32; 2] = [620.0, 520.0];
+
 impl Wizard {
     pub fn new() -> Self {
-        let mut w = Wizard {
+        let mut w = Self::empty();
+        w.load(false);
+        w
+    }
+
+    /// Without SpoolmanDB (which `new` fetches in the background).
+    fn empty() -> Self {
+        Wizard {
             source: Source::Spoolman,
             db: None,
             loading: None,
@@ -85,9 +95,7 @@ impl Wizard {
             slicer: Default::default(),
             cp_checked: Instant::now(),
             demo: None,
-        };
-        w.load(false);
-        w
+        }
     }
 
     /// Screenshot mode: search for `query` and pick its first hit.
@@ -148,7 +156,8 @@ impl Wizard {
         self.slicer = store.slicer;
         self.poll();
         ui.ctx().request_repaint_after(if self.loading.is_some() || self.working { Duration::from_millis(100) } else { Duration::from_secs(1) });
-        let create;
+        // The bottom part gets its room first, so Create is visible whatever the window's height.
+        let clicked = self.footer_ui(ui, store);
         {
             {
                 ui.horizontal(|ui| {
@@ -168,10 +177,13 @@ impl Wizard {
                     Source::Manual => self.manual_ui(ui, store, printer),
                     Source::File => self.file_ui(ui, store, printer),
                 }
-                create = self.draft_ui(ui, store, printer);
+                self.draft_ui(ui, store, printer);
             }
         }
-        create
+        // Taken after the form is drawn: a field left by this very click has its value by now.
+        let d = self.draft.as_ref().filter(|d| clicked && new_filament::validate(store, d).is_ok())?;
+        self.error = None;
+        Some(Create { draft: d.clone(), to_printer: self.to_printer && !self.printing, overwrite: self.overwrite })
     }
 
     fn spoolman_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
@@ -340,14 +352,14 @@ impl Wizard {
         }
     }
 
-    fn draft_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) -> Option<Create> {
+    /// The form for the picked filament; it scrolls when the window is too low for it.
+    fn draft_ui(&mut self, ui: &mut egui::Ui, store: &CpStore, printer: &str) {
         let Some(d) = &mut self.draft else {
             if let Some(e) = &self.error {
                 ui.colored_label(crate::theme::red(ui), e);
             }
-            return None;
+            return;
         };
-        let mut create = None;
         ui.separator();
         egui::ScrollArea::vertical().id_salt("draft").show(ui, |ui| {
             egui::Grid::new("draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -412,47 +424,54 @@ impl Wizard {
             });
             ui.small("Speeds, fans, retraction and g-code come from the preset it's based on.");
         });
+    }
 
-        ui.separator();
-        let mut to_printer = self.to_printer && !self.printing;
-        if crate::ui_util::gated(ui, &[(self.printing, "The printer is printing; update its list after the print (Actions ▾ → Update).")], egui::Checkbox::new(&mut to_printer, "Also add it to the printer's filament list"))
-            .on_hover_text("Over SSH. The touchscreen restarts for about half a minute.")
-            .changed()
-        {
-            self.to_printer = to_printer;
-        }
-        ui.checkbox(&mut self.overwrite, "Replace a preset with the same name (backed up first)");
+    /// Options, warnings and the Create button, fixed to the bottom of the window.
+    /// Returns true when Create was clicked.
+    fn footer_ui(&mut self, ui: &mut egui::Ui, store: &CpStore) -> bool {
+        let Some(d) = &self.draft else { return false };
+        let mut clicked = false;
+        let frame = egui::Frame::new().inner_margin(egui::Margin { top: 8, ..Default::default() });
+        egui::Panel::bottom("new-filament-footer").frame(frame).show(ui, |ui| {
+            let mut to_printer = self.to_printer && !self.printing;
+            if crate::ui_util::gated(ui, &[(self.printing, "The printer is printing; update its list after the print (Actions ▾ → Update).")], egui::Checkbox::new(&mut to_printer, "Also add it to the printer's filament list"))
+                .on_hover_text("Over SSH. The touchscreen restarts for about half a minute.")
+                .changed()
+            {
+                self.to_printer = to_printer;
+            }
+            ui.checkbox(&mut self.overwrite, "Replace a preset with the same name (backed up first)");
 
-        let valid = new_filament::validate(store, d);
-        if let Err(e) = &valid {
-            ui.colored_label(crate::theme::amber(ui), e.to_string());
-        }
-        if self.cp_running {
-            ui.colored_label(
-                crate::theme::amber(ui),
-                format!(
-                    "{0} is running: that's fine, but it only shows the new preset after a restart. \
-                     If you replace a preset, don't save that preset in {0} before restarting it.",
-                    self.slicer.name()
-                ),
-            );
-        }
-        if let Some(e) = &self.error {
-            ui.colored_label(crate::theme::red(ui), e);
-        }
-        ui.horizontal(|ui| {
-            let invalid = valid.as_ref().err().map(|e| format!("{e:#}"));
-            let blocked = [(self.working, "Creating…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
-            if crate::ui_util::gated(ui, &blocked, crate::theme::primary(ui, "Create preset")).clicked() {
-                self.error = None;
-                create = Some(Create { draft: d.clone(), to_printer: self.to_printer && !self.printing, overwrite: self.overwrite });
+            let valid = new_filament::validate(store, d);
+            if let Err(e) = &valid {
+                ui.colored_label(crate::theme::amber(ui), e.to_string());
             }
-            if self.working {
-                ui.spinner();
-                ui.label(if self.to_printer { "writing preset and updating the printer…" } else { "writing preset…" });
+            if self.cp_running {
+                ui.colored_label(
+                    crate::theme::amber(ui),
+                    format!(
+                        "{0} is running: that's fine, but it only shows the new preset after a restart. \
+                         If you replace a preset, don't save that preset in {0} before restarting it.",
+                        self.slicer.name()
+                    ),
+                );
             }
+            if let Some(e) = &self.error {
+                ui.colored_label(crate::theme::red(ui), e);
+            }
+            ui.horizontal(|ui| {
+                let invalid = valid.as_ref().err().map(|e| format!("{e:#}"));
+                let blocked = [(self.working, "Creating…"), (invalid.is_some(), invalid.as_deref().unwrap_or(""))];
+                if crate::ui_util::gated(ui, &blocked, crate::theme::primary(ui, "Create preset")).clicked() {
+                    clicked = true;
+                }
+                if self.working {
+                    ui.spinner();
+                    ui.label(if self.to_printer { "writing preset and updating the printer…" } else { "writing preset…" });
+                }
+            });
         });
-        create
+        clicked
     }
 }
 
@@ -491,4 +510,54 @@ fn swatch(ui: &mut egui::Ui, hex: Option<&str>) {
         ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
     }
     ui.painter().rect_stroke(rect, 3.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    const PRINTER: &str = "Creality K2 Pro 0.4 nozzle";
+
+    /// Draws the window at `size` with every warning showing; returns where the Create button is.
+    fn create_button(size: egui::Vec2) -> egui::Rect {
+        let store = CpStore::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp")).unwrap();
+        let mut w = Wizard::empty();
+        let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spoolman/anycubic_pla.json");
+        let items = spoolman::parse(&std::fs::read_to_string(list).unwrap()).unwrap();
+        w.db = Some(Arc::new(spoolman::Db { items, fetched: std::time::SystemTime::now(), stale: false }));
+        w.query = "anycubic".into();
+        w.set_draft(new_filament::manual(&store, "Testbrand", "PLA", PRINTER));
+        assert!(w.draft.is_some(), "{:?}", w.error);
+        w.error = Some("The preset could not be written: no space left on the disk".into());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut found = None;
+        // A few frames: panels take their final height from the frame before.
+        for _ in 0..4 {
+            w.cp_running = true;
+            w.cp_checked = Instant::now();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                w.ui(ui, &store, PRINTER);
+            });
+            out.textures_delta.clear();
+            found = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Create preset" => {
+                    let r = t.visual_bounding_rect();
+                    assert!(c.clip_rect.contains_rect(r), "cut off at {size}: {r} in {}", c.clip_rect);
+                    Some(r)
+                }
+                _ => None,
+            });
+        }
+        found.expect("no Create button drawn")
+    }
+
+    #[test]
+    fn create_button_is_visible_at_any_window_height() {
+        for size in [vec2(860.0, 820.0), vec2(720.0, 640.0), vec2(MIN_SIZE[0], MIN_SIZE[1])] {
+            let r = create_button(size);
+            assert!(r.max.y <= size.y && r.min.y > size.y - 60.0, "at {size}: {r}");
+        }
+    }
 }
