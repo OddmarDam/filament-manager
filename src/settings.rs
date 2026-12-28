@@ -39,6 +39,9 @@ pub struct Settings {
     /// filaments between computers.
     #[serde(default)]
     pub hide_both_sync_note: bool,
+    /// Don't show the note about OrcaSlicer filaments its CFS sync can't pick.
+    #[serde(default)]
+    pub hide_standalone_note: bool,
 }
 
 fn path() -> Option<std::path::PathBuf> {

@@ -70,6 +70,12 @@ details panel.
 A greyed-out item says why when you hover over it, e.g. the printer is printing. Anything that
 needs confirming opens a small box in the details panel.
 
+**Using OrcaSlicer:** the list shows the filaments of the slicer picked at the top left. With
+OrcaSlicer picked, **Get from Creality Print…** above the list copies the filaments you tick into
+OrcaSlicer. If a note says that Orca's CFS sync can't pick some of your filaments, close OrcaSlicer and
+click **Fix**: each one gets an ID of its own (backed up first). Without it, Orca uses its Generic
+filament for that spool. Then start OrcaSlicer and sync again.
+
 **Renaming** changes everything that uses the name: the preset, presets based on it, its spools,
 its calibration log, the cloud copy and the printer's list (in one go, one touchscreen restart).
 A CFS slot that holds it keeps showing the old name until you set the slot again.

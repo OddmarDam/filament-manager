@@ -38,6 +38,7 @@ mod watch;
 ///   filament-manager push   "<preset>"            add/update it on the printer's list
 ///   filament-manager delete "<preset>" [--printer] delete the slicer preset (backup first)
 ///   filament-manager set    "<preset>" key=value… set single values in a user preset
+///   filament-manager standalone "<preset>"        give an OrcaSlicer preset its own id for the CFS sync
 ///   filament-manager update                        install the latest release, if newer
 ///   filament-manager missing                       list filaments this app added that the printer lost
 ///   filament-manager restore                       put those back (after a firmware update)
@@ -106,6 +107,10 @@ fn cli(args: &[String]) -> anyhow::Result<()> {
                     row.map(|r| model::printer_entries(&snap, r).iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
                 println!("{}", printer_db::clean_list(&host, &names.into_iter().collect::<Vec<_>>(), &[])?);
             }
+        }
+        "standalone" => {
+            anyhow::ensure!(!watch::slicer_running(slicer), "close {} first", slicer.name());
+            println!("Wrote {}", new_filament::make_standalone(&store, name)?.display());
         }
         "set" => {
             let kv: Vec<(&str, &str)> = args[2..].iter().filter_map(|a| a.split_once('=')).collect();

@@ -41,6 +41,8 @@ all fits together.
 - **OrcaSlicer**: pick the slicer in the top bar; everything above works the same with OrcaSlicer's presets.
   "Copy to OrcaSlicer" / "Copy to Creality Print" makes the same filament in the other slicer, on top of
   that slicer's own preset for the material and printer, so a filament calibrated once works in both.
+  With OrcaSlicer picked, "Get from Creality Print…" copies several at once. Filaments made for OrcaSlicer
+  are standalone presets with an ID of their own, which Orca's CFS sync needs to pick them.
 - **Printer list**: add, update or remove filaments in the printer's material list (root SSH), and clean
   it up: "Remove duplicates" keeps one copy of each filament, "Remove from printer" drops filaments you no
   longer have in the slicer.
@@ -274,6 +276,7 @@ Command line for scripted changes:
 filament-manager push   "<preset>"             # add/update it on the printer's list
 filament-manager delete "<preset>" [--printer] # delete the preset (backup first), optionally from the printer too
 filament-manager set    "<preset>" key=value…  # set values in a user preset
+filament-manager standalone "<preset>"         # give an OrcaSlicer preset its own ID, for Orca's CFS sync
 ```
 
 **Screenshots** (Linux): `FM_SCREENSHOTS=docs/screenshots ./target/release/filament-manager` opens the

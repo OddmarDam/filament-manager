@@ -3,7 +3,7 @@
 //! The preset inherits from a K2 system preset (like `Elegoo PLA.json` does), so it only
 //! stores what differs; K2-specific g-code, fans and speeds stay with Creality's parent.
 
-use crate::cp_store::{CpStore, Json, Preset, first_str};
+use crate::cp_store::{CpStore, Json, Preset, Slicer, first_str};
 use crate::spoolman::{self, Filament};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -256,27 +256,109 @@ pub fn write(store: &CpStore, d: &Draft, overwrite: bool) -> Result<PathBuf> {
     write_file(store, name, j, &base_id, overwrite)
 }
 
+/// Write a preset made on top of a system preset. In OrcaSlicer it becomes a standalone one (see
+/// `standalone`), which Orca keeps in the `base` folder.
 fn write_file(store: &CpStore, name: &str, j: Json, base_id: &str, overwrite: bool) -> Result<PathBuf> {
     let uid = store.user_id.clone().unwrap_or_else(|| "default".into());
-    let dir = store.root.join("user").join(&uid).join("filament");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{name}.json"));
+    let fil = store.root.join("user").join(&uid).join("filament");
+    let file = format!("{name}.json");
+    let (j, base_id, dir, other_dir) = match store.slicer {
+        Slicer::Orca => (standalone(store, name, j)?, "", fil.join("base"), fil),
+        Slicer::CrealityPrint => (j, base_id, fil.clone(), fil.join("base")),
+    };
+    let (path, other) = (dir.join(&file), other_dir.join(&file));
+    let old: Vec<&PathBuf> = [&path, &other].into_iter().filter(|p| p.exists()).collect();
     // A replaced preset keeps its cloud id, so the slicer updates that cloud copy instead of
     // uploading a second one.
     let mut setting_id = String::new();
-    if path.exists() {
+    if !old.is_empty() {
         if !overwrite {
             return Err(anyhow!("a preset called \"{name}\" already exists in {}", store.slicer.name()));
         }
-        crate::backup::copy_files(&[path.clone(), path.with_extension("info")], "preset-overwrite")?;
-        if let Ok(t) = std::fs::read_to_string(path.with_extension("info")) {
+        for p in &old {
+            crate::backup::copy_files(&[p.to_path_buf(), p.with_extension("info")], "preset-overwrite")?;
+        }
+        if let Ok(t) = std::fs::read_to_string(old[0].with_extension("info")) {
             setting_id = crate::cp_store::parse_info(&t).setting_id;
         }
     }
+    std::fs::create_dir_all(&dir)?;
     std::fs::write(&path, serde_json::to_string_pretty(&Value::Object(j))?)?;
     let logged_in = (uid != "default").then_some(uid.as_str());
     std::fs::write(path.with_extension("info"), info_text(logged_in, &setting_id, base_id))?;
+    // The same name in the other folder would be a second preset by that name.
+    if other.exists() {
+        std::fs::remove_file(&other)?;
+        let _ = std::fs::remove_file(other.with_extension("info"));
+    }
     Ok(path)
+}
+
+/// Keys of a system preset that say what it is, not how to print: never part of a standalone one.
+const IDENTITY: &[&str] = &["base_id", "setting_id", "filament_id", "instantiation", "description", "type", "renamed_from", "include"];
+
+/// `j` (overrides on top of a system preset) as a preset with every setting, no parent and a
+/// filament id of its own.
+///
+/// OrcaSlicer's CFS sync finds the right preset by name, but then keeps only its filament id and
+/// looks that up among presets without a parent (`PresetBundle::sync_ams_list`, 2.5.4). A preset
+/// with a parent has the parent's id, so the sync always ended at "Generic PETG".
+fn standalone(store: &CpStore, name: &str, j: Json) -> Result<Json> {
+    let parent = j
+        .get("inherits")
+        .and_then(Value::as_str)
+        .and_then(|n| store.find(n))
+        .ok_or_else(|| anyhow!("the preset \"{name}\" is based on isn't in {}", store.slicer.name()))?;
+    let mut out = store.resolve(parent);
+    let version = j.get("version").or_else(|| out.get("version")).cloned();
+    out.extend(j);
+    out.retain(|k, _| !IDENTITY.contains(&k.as_str()));
+    out.insert("filament_id".into(), json!(own_filament_id(store, name)));
+    out.insert("filament_settings_id".into(), json!([name]));
+    out.insert("from".into(), json!("User"));
+    out.insert("inherits".into(), json!(""));
+    out.insert("name".into(), json!(name));
+    // Orca skips a user preset without a version.
+    out.insert("version".into(), version.ok_or_else(|| anyhow!("no {} profile version found", store.slicer.name()))?);
+    Ok(out)
+}
+
+/// The filament id `name` has, or a new one like Orca's own "Create filament" gives: P + 7 hex
+/// digits from the name, which no other preset uses.
+fn own_filament_id(store: &CpStore, name: &str) -> String {
+    let id = |p: &Preset| p.raw.get("filament_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+    if let Some(i) = store.user.iter().find(|p| p.name == name && p.inherits().is_none()).and_then(id) {
+        return i;
+    }
+    let taken: std::collections::HashSet<String> =
+        store.user.iter().filter(|p| p.name != name).chain(store.system.values()).filter_map(id).collect();
+    (0..)
+        .map(|n| {
+            let text = if n == 0 { name.to_string() } else { format!("{name}#{n}") };
+            format!("P{}", &format!("{:x}", md5::compute(text))[..7])
+        })
+        .find(|i| !taken.contains(i))
+        .unwrap()
+}
+
+/// OrcaSlicer presets the CFS sync can't pick: based straight on a system preset, so without an id
+/// of their own. Early ones this app made have no version either, and Orca doesn't load
+/// those at all.
+pub fn not_standalone(store: &CpStore) -> Vec<String> {
+    if store.slicer != Slicer::Orca {
+        return vec![];
+    }
+    store.user.iter().filter(|p| p.inherits().is_some_and(|n| store.system.contains_key(n))).map(|p| p.name.clone()).collect()
+}
+
+/// Make `name` (see `not_standalone`) a standalone preset with the same settings. The old files
+/// are backed up first.
+pub fn make_standalone(store: &CpStore, name: &str) -> Result<PathBuf> {
+    if !not_standalone(store).iter().any(|n| n == name) {
+        return Err(anyhow!("\"{name}\" isn't an OrcaSlicer preset based on a system preset"));
+    }
+    let p = store.user.iter().find(|p| p.name == name).unwrap();
+    write_file(store, name, p.raw.clone(), "", true)
 }
 
 /// A new preset's `.info`. Logged in (`uid`), it is flagged for upload, so Creality Print sends it
@@ -637,7 +719,6 @@ pub fn set_values(store: &CpStore, name: &str, values: &[(&str, &str)]) -> Resul
 #[cfg(test)]
 mod copy_tests {
     use super::*;
-    use crate::cp_store::Slicer;
     use std::path::Path;
 
     #[test]
@@ -676,6 +757,121 @@ mod copy_tests {
                 Ok((parent, j, _)) => println!("{} -> {parent}\n{}\n", p.name, serde_json::to_string_pretty(&Value::Object(j)).unwrap()),
                 Err(e) => println!("{}: {e:#}\n", p.name),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod standalone_tests {
+    use super::*;
+    use std::path::Path;
+
+    const PRINTER: &str = "Creality K2 Pro 0.4 nozzle";
+
+    /// The Creality Print test presets, loaded as if they were OrcaSlicer's, in a folder of their own.
+    fn orca(tag: &str) -> CpStore {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");
+        let dst = std::env::temp_dir().join(format!("fm-standalone-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dst);
+        assert!(std::process::Command::new("cp").arg("-r").arg(&src).arg(&dst).status().unwrap().success());
+        reload(&dst)
+    }
+    fn reload(root: &Path) -> CpStore {
+        let mut s = CpStore::load(root).unwrap();
+        s.slicer = Slicer::Orca;
+        s
+    }
+
+    #[test]
+    fn same_settings_but_own_id() {
+        let s = orca("convert");
+        let old = s.find("Elegoo PLA").unwrap().clone();
+        let before = s.resolve(&old);
+        assert!(not_standalone(&s).contains(&"Elegoo PLA".to_string()));
+        // As written by the versions that forgot it: Orca skips such a preset.
+        let mut raw = old.raw.clone();
+        raw.remove("version");
+        std::fs::write(&old.path, Value::Object(raw).to_string()).unwrap();
+        let s = reload(&s.root);
+
+        let path = make_standalone(&s, "Elegoo PLA").unwrap();
+        assert!(path.ends_with("filament/base/Elegoo PLA.json"));
+        assert!(path.with_extension("info").exists());
+        assert!(!old.path.exists() && !old.path.with_extension("info").exists(), "no second preset by that name");
+
+        let s = reload(&s.root);
+        assert_eq!(s.user.iter().filter(|p| p.name == "Elegoo PLA").count(), 1);
+        assert!(!not_standalone(&s).contains(&"Elegoo PLA".to_string()));
+        let new = s.find("Elegoo PLA").unwrap();
+        assert_eq!(new.raw["inherits"], json!(""));
+        assert!(new.raw["version"].as_str().is_some_and(|v| !v.is_empty()));
+        let id = new.raw["filament_id"].as_str().unwrap();
+        assert!(id.len() == 8 && id.starts_with('P'), "{id}");
+        assert!(!s.system.values().any(|p| p.raw.get("filament_id") == new.raw.get("filament_id")));
+        let after = s.resolve(new);
+        let meta = |k: &str| IDENTITY.contains(&k) || ["inherits", "version"].contains(&k);
+        for (k, v) in before.iter().filter(|(k, _)| !meta(k)) {
+            assert_eq!(after.get(k), Some(v), "{k}");
+        }
+        for k in IDENTITY.iter().filter(|k| **k != "filament_id") {
+            assert!(!new.raw.contains_key(*k), "{k}");
+        }
+        assert!(make_standalone(&s, "Elegoo PLA").is_err(), "already done");
+        std::fs::remove_dir_all(&s.root).unwrap();
+    }
+
+    #[test]
+    fn new_and_copied_presets_are_standalone() {
+        let s = orca("new");
+        let mut d = manual(&s, "Acme", "PLA", PRINTER).unwrap();
+        d.name = "Acme PLA".into();
+        write(&s, &d, false).unwrap();
+        let s = reload(&s.root);
+        assert!(write(&s, &d, false).is_err(), "found in the base folder too");
+        let id = s.find("Acme PLA").unwrap().raw["filament_id"].clone();
+
+        // Written again (a copy from the other slicer): the id stays, so projects keep finding it.
+        let mut from = CpStore::load(&s.root).unwrap();
+        from.user.retain(|p| p.name == "Elegoo PLA");
+        from.user[0].name = "Acme PLA".into();
+        copy_to(&from, &s, "Acme PLA", PRINTER, true).unwrap();
+        let s = reload(&s.root);
+        assert_eq!(s.find("Acme PLA").unwrap().raw["filament_id"], id);
+
+        // Renamed, its id goes along; a new preset by the old name gets another one.
+        rename(&s, "Acme PLA", "Acme PLA black").unwrap();
+        let s = reload(&s.root);
+        assert_eq!(s.find("Acme PLA black").unwrap().raw["filament_id"], id);
+        write(&s, &d, false).unwrap();
+        let s = reload(&s.root);
+        assert_ne!(s.find("Acme PLA").unwrap().raw["filament_id"], id);
+        std::fs::remove_dir_all(&s.root).unwrap();
+    }
+
+    #[test]
+    fn creality_print_presets_keep_their_parent() {
+        let mut s = orca("cp");
+        s.slicer = Slicer::CrealityPrint;
+        assert!(not_standalone(&s).is_empty());
+        let mut d = manual(&s, "Acme", "PLA", PRINTER).unwrap();
+        // One that is in `base` now: replaced, not doubled.
+        d.name = "Anycubic PLA Basic @Creality K2 Pro 0.4 nozzle".into();
+        let path = write(&s, &d, true).unwrap();
+        let s = CpStore::load(&s.root).unwrap();
+        assert_eq!(s.user.iter().filter(|p| p.name == d.name).count(), 1);
+        assert_eq!(s.find(&d.name).unwrap().path, path);
+        assert!(s.find(&d.name).unwrap().inherits().is_some());
+        std::fs::remove_dir_all(&s.root).unwrap();
+    }
+
+    /// With the slicers on this computer: prints what a conversion would write. Writes nothing.
+    #[test]
+    #[ignore]
+    fn standalone_dry_run() {
+        let s = Slicer::Orca.load().unwrap();
+        for n in not_standalone(&s) {
+            let j = standalone(&s, &n, s.find(&n).unwrap().raw.clone()).unwrap();
+            println!("{n}: {} settings, id {}, printers {}", j.len(), j["filament_id"], j.get("compatible_printers").unwrap_or(&Value::Null));
         }
     }
 }

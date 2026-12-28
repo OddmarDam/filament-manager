@@ -12,6 +12,7 @@ use crate::theme;
 use crate::ui_util::{BUSY, PRINTING, gated};
 use std::sync::mpsc::{Receiver, channel};
 
+mod get;
 mod actions;
 mod shots;
 use actions::{act_menu, take_job};
@@ -59,6 +60,7 @@ pub struct App {
     cal: Option<Calibrate>,
     compare: Option<crate::compare::Compare>,
     tidy: Option<Tidy>,
+    get: Option<get::GetWin>,
     spools: Option<Spools>,
     inventory: Inventory,
     /// Spool id and location to record once the slot write succeeds.
@@ -124,6 +126,10 @@ pub enum Job {
     Tidy(TidyRequest),
     /// Copy a user preset to the other slicer.
     Copy(String),
+    /// Copy these user presets from the other slicer into this one.
+    Get(Vec<String>),
+    /// Give these OrcaSlicer presets their own id, so its CFS sync can pick them.
+    Standalone(Vec<String>),
     /// Clean the printer's filament list in one write: remove these filaments, keep one copy of those.
     CleanPrinter { remove: Vec<String>, dedupe: Vec<String> },
     /// Settle a filament changed both here and on another computer.
@@ -200,6 +206,7 @@ impl App {
             cal: None,
             compare: None,
             tidy: None,
+            get: None,
             spools: None,
             inventory: Inventory::load().unwrap_or_default(),
             pending_load: None,
@@ -650,6 +657,7 @@ impl eframe::App for App {
                 self.notice = None;
             }
             self.slicer_bar(ui);
+            self.standalone_note(ui);
         });
         self.status_bar(ui);
 
@@ -685,6 +693,7 @@ impl eframe::App for App {
         self.editor_window(&ctx);
         self.wizard_window(&ctx);
         self.extra_windows(&ctx);
+        self.get_window(&ctx);
 
         // Starts at the width it had last time, else about a third of the window (at least 500).
         let width = self.settings.detail_width.unwrap_or_else(|| (ctx.content_rect().width() * 0.34).max(500.0));
@@ -715,6 +724,7 @@ impl eframe::App for App {
                 }
                 let n = self.data.as_ref().map_or(0, |d| d.rows.iter().filter(|r| !r.issues.is_empty()).count());
                 ui.checkbox(&mut self.only_issues, format!("only problems ({n})"));
+                self.get_button(ui);
             });
             ui.add_space(4.0);
             let Some(d) = &self.data else { return None };
@@ -1540,10 +1550,24 @@ impl App {
     }
 }
 
+/// Do `f` for every name: one that fails doesn't stop the others. An error only when all failed.
+fn each(names: &[String], done: &str, what: &str, f: impl Fn(&str) -> anyhow::Result<()>) -> anyhow::Result<String> {
+    let failed: Vec<String> = names.iter().filter_map(|n| f(n).err().map(|e| format!("\"{n}\": {e:#}"))).collect();
+    let ok = names.len() - failed.len();
+    if ok == 0 {
+        return Err(anyhow::anyhow!("{}", failed.join("; ")));
+    }
+    let mut msg = format!("{done} {ok} filament{} {what}.", if ok == 1 { "" } else { "s" });
+    if !failed.is_empty() {
+        msg += &format!(" NOT done: {}", failed.join("; "));
+    }
+    Ok(msg)
+}
+
 impl App {
     fn run_job(&mut self, job: Job) {
         let Some(d) = &self.data else { return };
-        if self.slicer_open && matches!(job, Job::Delete { .. } | Job::Save(_) | Job::Rename { .. }) {
+        if self.slicer_open && matches!(job, Job::Delete { .. } | Job::Save(_) | Job::Rename { .. } | Job::Get(_)) {
             self.restart_needed = true;
         }
         if let Job::Rename { new, .. } = &job {
@@ -1618,6 +1642,20 @@ impl App {
                             path.display(),
                             to.slicer.name()
                         ))
+                    }
+                    Job::Get(names) => {
+                        let from = slicer.other().load()?;
+                        each(&names, "Copied", &format!("from {} into {}", from.slicer.name(), slicer.name()), |n| {
+                            crate::new_filament::copy_to(&from, &store, n, &machine, true).map(|_| ())
+                        })
+                    }
+                    Job::Standalone(names) => {
+                        if crate::watch::slicer_running(slicer) {
+                            return Err(anyhow::anyhow!("close {} first", slicer.name()));
+                        }
+                        each(&names, "Fixed", "for OrcaSlicer's CFS sync (old versions backed up)", |n| {
+                            crate::new_filament::make_standalone(&store, n).map(|_| ())
+                        })
                     }
                     Job::Rename { old, new, printer, cloud } => {
                         let new = new.trim().to_string();
