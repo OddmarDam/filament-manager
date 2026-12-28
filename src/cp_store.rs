@@ -334,6 +334,11 @@ impl CpStore {
                 out.insert(k.clone(), v.clone());
             }
         }
+        if self.slicer == Slicer::Orca && first_str(out.get(COLOUR)).is_none_or(|c| c.is_empty()) {
+            if let Some(c) = first_str(out.get("filament_notes")).and_then(|n| colour_in_notes(&n)) {
+                out.insert(COLOUR.into(), serde_json::json!([c]));
+            }
+        }
         out
     }
 
@@ -363,6 +368,29 @@ impl CpStore {
 }
 
 /// First element of an array-of-strings value, or the string itself.
+/// The setting with a filament's own colour.
+pub const COLOUR: &str = "default_filament_colour";
+
+/// In OrcaSlicer the colour is a line in the notes instead. Orca draws a preset's own colour as a
+/// square beside its name, which looks like the spool's: wrong for a filament used in two colours.
+const COLOUR_LINE: &str = "Colour: ";
+
+fn colour_line(line: &str) -> Option<&str> {
+    let c = line.strip_prefix(COLOUR_LINE)?.trim();
+    (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())).then_some(c)
+}
+
+fn colour_in_notes(notes: &str) -> Option<String> {
+    notes.lines().find_map(colour_line).map(String::from)
+}
+
+/// `notes` with `colour` as its colour line, or without one.
+pub fn notes_with_colour(notes: &str, colour: Option<&str>) -> String {
+    let mut lines: Vec<String> = notes.lines().filter(|l| colour_line(l).is_none()).map(String::from).collect();
+    lines.extend(colour.map(|c| format!("{COLOUR_LINE}{c}")));
+    lines.join("\n")
+}
+
 pub fn first_str(v: Option<&Value>) -> Option<String> {
     match v? {
         Value::String(s) => Some(s.clone()),

@@ -75,6 +75,8 @@ OrcaSlicer picked, **Get from Creality Print…** above the list copies the fila
 OrcaSlicer. If a note says that Orca's CFS sync can't pick some of your filaments, close OrcaSlicer and
 click **Fix**: each one gets an ID of its own (backed up first). Without it, Orca uses its Generic
 filament for that spool. Then start OrcaSlicer and sync again.
+The filament's own colour is kept as a "Colour:" line in its notes there, so Orca doesn't draw it beside
+the name: the number box shows the colour of the spool in that slot.
 
 **Renaming** changes everything that uses the name: the preset, presets based on it, its spools,
 its calibration log, the cloud copy and the printer's list (in one go, one touchscreen restart).

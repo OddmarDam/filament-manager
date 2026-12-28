@@ -3,7 +3,7 @@
 //! The preset inherits from a K2 system preset (like `Elegoo PLA.json` does), so it only
 //! stores what differs; K2-specific g-code, fans and speeds stay with Creality's parent.
 
-use crate::cp_store::{CpStore, Json, Preset, Slicer, first_str};
+use crate::cp_store::{COLOUR, notes_with_colour, CpStore, Json, Preset, Slicer, first_str};
 use crate::spoolman::{self, Filament};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -318,6 +318,11 @@ fn standalone(store: &CpStore, name: &str, j: Json) -> Result<Json> {
     out.insert("from".into(), json!("User"));
     out.insert("inherits".into(), json!(""));
     out.insert("name".into(), json!(name));
+    // The colour goes in the notes (see `cp_store::COLOUR`).
+    if let Some(c) = first_str(out.remove(COLOUR).as_ref()).filter(|c| c.len() == 7 && c.starts_with('#')) {
+        let notes = first_str(out.get("filament_notes")).unwrap_or_default();
+        out.insert("filament_notes".into(), json!([notes_with_colour(&notes, Some(&c))]));
+    }
     // Orca skips a user preset without a version.
     out.insert("version".into(), version.ok_or_else(|| anyhow!("no {} profile version found", store.slicer.name()))?);
     Ok(out)
@@ -486,7 +491,11 @@ pub fn copy_plan(from: &CpStore, to: &CpStore, name: &str, printer: &str) -> Res
         }
         // Orca's system presets carry exact types (list or single value); Creality Print accepts both.
         let like = if to.slicer == crate::cp_store::Slicer::Orca { base.get(&k) } else { None };
-        let Some(v) = eff.get(&k).map(|v| reshape(v, like)) else { continue };
+        let Some(mut v) = eff.get(&k).map(|v| reshape(v, like)) else { continue };
+        if k == "filament_notes" {
+            // The colour is copied as a setting of its own.
+            v = json!([notes_with_colour(&first_str(Some(&v)).unwrap_or_default(), None)]);
+        }
         let same = base.get(&k).is_some_and(|b| reshape(b, Some(&v)) == v);
         let empty = match &v {
             Value::Array(a) => a.iter().all(|x| x.as_str().is_some_and(|s| s.is_empty() || s == "nil")),
@@ -809,7 +818,7 @@ mod standalone_tests {
         assert!(id.len() == 8 && id.starts_with('P'), "{id}");
         assert!(!s.system.values().any(|p| p.raw.get("filament_id") == new.raw.get("filament_id")));
         let after = s.resolve(new);
-        let meta = |k: &str| IDENTITY.contains(&k) || ["inherits", "version"].contains(&k);
+        let meta = |k: &str| IDENTITY.contains(&k) || ["inherits", "version", "filament_notes", COLOUR].contains(&k);
         for (k, v) in before.iter().filter(|(k, _)| !meta(k)) {
             assert_eq!(after.get(k), Some(v), "{k}");
         }
@@ -817,6 +826,34 @@ mod standalone_tests {
             assert!(!new.raw.contains_key(*k), "{k}");
         }
         assert!(make_standalone(&s, "Elegoo PLA").is_err(), "already done");
+        std::fs::remove_dir_all(&s.root).unwrap();
+    }
+
+    /// Orca shows no colour square, the app still knows the colour, and Creality Print gets it back.
+    #[test]
+    fn colour_is_kept_in_the_notes() {
+        let s = orca("colour");
+        let mut d = manual(&s, "Acme", "PLA", PRINTER).unwrap();
+        (d.name, d.color, d.notes) = ("Acme PLA".into(), "#12abEF".into(), "First line\nSecond".into());
+        write(&s, &d, false).unwrap();
+        let s = reload(&s.root);
+        let p = s.find("Acme PLA").unwrap();
+        assert!(!p.raw.contains_key(COLOUR));
+        assert_eq!(p.raw["filament_notes"], json!(["First line\nSecond\nColour: #12abEF"]));
+        assert_eq!(s.resolve(p)[COLOUR], json!(["#12abEF"]));
+
+        // Orca writes the empty setting when you save there; a colour picked there wins.
+        let mut q = p.clone();
+        q.raw.insert(COLOUR.into(), json!([""]));
+        assert_eq!(s.resolve(&q)[COLOUR], json!(["#12abEF"]));
+        q.raw.insert(COLOUR.into(), json!(["#000000"]));
+        assert_eq!(s.resolve(&q)[COLOUR], json!(["#000000"]));
+
+        let mut cp = CpStore::load(&s.root).unwrap();
+        cp.user.clear();
+        let (_, j, _) = copy_plan(&s, &cp, "Acme PLA", PRINTER).unwrap();
+        assert_eq!(j[COLOUR], json!(["#12abEF"]));
+        assert_eq!(j["filament_notes"], json!(["First line\nSecond"]));
         std::fs::remove_dir_all(&s.root).unwrap();
     }
 
