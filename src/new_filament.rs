@@ -457,6 +457,22 @@ const COPY_KEYS: &[&str] = &[
     "fan_min_speed",
     "fan_max_speed",
     "overhang_fan_speed",
+    // The rest of the Cooling tab (the settings both slicers have). A standalone preset has no parent
+    // to compare with, so a cooling setting missing here silently becomes the generic parent's value.
+    "additional_cooling_fan_speed",
+    "close_fan_the_first_x_layers",
+    "full_fan_speed_layer",
+    "fan_cooling_layer_time",
+    "reduce_fan_stop_start_freq",
+    "enable_overhang_bridge_fan",
+    "overhang_fan_threshold",
+    "support_material_interface_fan_speed",
+    "slow_down_for_layer_cooling",
+    "slow_down_layer_time",
+    "slow_down_min_speed",
+    "activate_air_filtration",
+    "during_print_exhaust_fan_speed",
+    "complete_print_exhaust_fan_speed",
 ];
 
 /// Keys never copied: identity, linkage and printer-specific lists.
@@ -753,6 +769,35 @@ mod copy_tests {
         assert!(j.get("compatible_printers").is_none());
         // Inherited values equal to the parent's are not repeated.
         assert!(j.get("nozzle_temperature").is_none());
+    }
+
+    /// A standalone preset has no parent to compare with; its cooling settings must come along anyway.
+    #[test]
+    fn copy_of_a_standalone_preset_keeps_its_cooling() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cp");
+        let to = CpStore::load(&root).unwrap();
+        let mut from = CpStore::load(&root).unwrap();
+        let i = from.user.iter().position(|p| p.name == "Elegoo PLA").unwrap();
+        let parent = from.user[i].inherits().unwrap().to_string();
+        let printer = from.system[&parent].compatible_printers()[0].clone();
+        let mut raw = from.resolve(&from.user[i]);
+        let cooling = [
+            ("additional_cooling_fan_speed", "21"),
+            ("close_fan_the_first_x_layers", "4"),
+            ("during_print_exhaust_fan_speed", "22"),
+            ("slow_down_layer_time", "13"),
+            ("fan_cooling_layer_time", "71"),
+        ];
+        for (k, v) in cooling {
+            raw.insert(k.into(), json!([v]));
+        }
+        raw.insert("inherits".into(), json!(""));
+        from.user[i].raw = raw;
+        from.user[i].origin = crate::cp_store::Origin::UserBase;
+        let (_, j, _) = copy_plan(&from, &to, "Elegoo PLA", &printer).unwrap();
+        for (k, v) in cooling {
+            assert_eq!(j.get(k), Some(&json!([v])), "{k}");
+        }
     }
 
     /// Dry run against both slicers installed on this machine: prints what each copy would write.
