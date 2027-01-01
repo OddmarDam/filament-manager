@@ -30,6 +30,10 @@
    release key and uploads the `.sig` files. The updater refuses a release without valid signatures.
 4. Add the release notes and publish (`gh release edit vX.Y.Z --notes-file … --draft=false --latest`).
 
+winget: `tools/winget-manifest.sh vX.Y.Z` writes the manifests for a published release. Keep its
+`PrivacyUrl` line (README `#privacy`): the winget moderators require it (policy 1.5.1), so the README
+must keep its Privacy section.
+
 The release signing key is `~/.config/filament-manager-release/release_key` on Oddmar's Linux PC
 (made 2026-11-30; its public half is `assets/release-signing.pub`, built into the app). **Never put
 the private key on GitHub, not even as an Actions secret**: anyone who could change the workflow
